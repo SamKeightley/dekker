@@ -1,0 +1,339 @@
+//! Stage 1 Win64 Minimal-IAT Native Runtime & CF=1 Stubs (P5.4 / B1 / B2 / B5 / B7 / S5).
+//!
+//! Emits demand-pruned Win64 x86-64 machine code with 32-byte shadow-space calling convention
+//! and minimal KERNEL32.dll IAT entries (zero msvcrt/ucrt/crt0; synch DLL only under RtMaskPar).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RtWin64;
+
+using Dekker1.OptIr;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+// Win64 volatile GPR mask: rax(0), rcx(1), rdx(2), r8(8), r9(9), r10(10), r11(11)
+const u64 Win64VolatileGprs = 3_847;
+
+u32 W64EnsureIat(RtIatEntries iat, Text text, u8 symId, str dllName, str impName) {
+    TextId impId = text.Intern(impName);
+    u32 count = iat.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (iat.TryGetAt(i, out var existing)) {
+            if (existing.ImportName == impId) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u32 iatIdx = count;
+    var id = iat.Spawn();
+    if (iat.TryGet(id, out var entry)) {
+        entry.TargetId = RtTargetWin64;
+        entry.Needed = 1;
+        entry.SymId = symId;
+        entry.Hint = 0;
+        entry.IatRva = 4_096 +% (iatIdx *% 8);
+        entry.NameRva = 4_216 +% (iatIdx *% 24);
+        entry.DllName = text.Intern(dllName);
+        entry.ImportName = impId;
+    }
+    return iatIdx;
+}
+
+void W64Prologue(Arena code, u8 stackBytes) {
+    RtEmitByte(code, 72);
+    RtEmitByte(code, 131);
+    RtEmitByte(code, 236);
+    RtEmitByte(code, stackBytes);
+}
+
+void W64EpilogueRet(Arena code, u8 stackBytes) {
+    RtEmitByte(code, 72);
+    RtEmitByte(code, 131);
+    RtEmitByte(code, 196);
+    RtEmitByte(code, stackBytes);
+    RtEmitByte(code, 195);
+}
+
+void W64CallIat(Arena code, u32 iatSlot) {
+    RtEmitByte(code, 255);
+    RtEmitByte(code, 21);
+    u32 iatRva = 4_096 +% (iatSlot *% 8);
+    u32 nextOff = code.UsedBytes +% 4;
+    RtEmitU32Le(code, iatRva -% nextOff);
+}
+
+void W64MovImm32(Arena code, u8 op, u32 imm) {
+    RtEmitByte(code, op);
+    RtEmitU32Le(code, imm);
+}
+
+void W64StoreRsp32(Arena code, u8 off, u32 imm) {
+    RtEmitByte(code, 199);
+    RtEmitByte(code, 68);
+    RtEmitByte(code, 36);
+    RtEmitByte(code, off);
+    RtEmitU32Le(code, imm);
+}
+
+void W64BreadcrumbBody(Arena code, u32 hStdSlot, u32 writeSlot, u32 exitSlot) {
+    // Save rbx/rbp/rsi/rdi + sub rsp, 120 (32B shadow + 64B S5 record + 24B scratch)
+    RtEmitU32Le(code, 1_465_275_731);
+    W64Prologue(code, 120);
+
+    // mov rbx, rcx (trapCode); mov rbp, rdx (pc)
+    RtEmitU32Le(code, 1_221_298_504);
+    RtEmitByte(code, 137);
+    RtEmitByte(code, 213);
+
+    // Zero 64B [rsp+0x30..0x6F]: xor eax,eax; lea rdi,[rsp+0x30]; mov ecx,16; rep stosd
+    RtEmitU32Le(code, 2_370_355_249);
+    RtEmitU32Le(code, 3_106_940_028);
+    RtEmitU32Le(code, 16);
+    RtEmitByte(code, 243);
+    RtEmitByte(code, 171);
+
+    // Populate S5 magic ("DKB1") + formatted stderr ASCII prefix
+    W64StoreRsp32(code, 48, RtBreadcrumbMagic);
+    W64StoreRsp32(code, 52, 1_263_224_132);
+    W64StoreRsp32(code, 56, 1_346_458_196);
+    W64StoreRsp32(code, 60, 544_433_440);
+    W64StoreRsp32(code, 64, 943_136_048);
+    W64StoreRsp32(code, 68, 540_697_632);
+    W64StoreRsp32(code, 72, 1_852_402_736);
+    W64StoreRsp32(code, 76, 170_761_264);
+
+    // Store trapCode [rsp+0x50] and 64-bit PC [rsp+0x58]
+    RtEmitU32Le(code, 1_344_560_264);
+    RtEmitU32Le(code, 611_092_808);
+    RtEmitByte(code, 88);
+
+    // Format 16 hex digits of PC into [rsp+0x60..0x6F]
+    RtEmitU32Le(code, 612_142_408);
+    RtEmitByte(code, 96);
+    W64MovImm32(code, 185, 16);
+    RtEmitU32Le(code, 80_068_936);
+    RtEmitU32Le(code, 619_219_008);
+    RtEmitByte(code, 15);
+    RtEmitU32Le(code, 960_245_764);
+    RtEmitU32Le(code, 117_703_286);
+    RtEmitByte(code, 170);
+    RtEmitByte(code, 226);
+    RtEmitByte(code, 235);
+
+    // GetStdHandle(-12 = STD_ERROR_HANDLE)
+    W64MovImm32(code, 185, 4_294_967_284);
+    W64CallIat(code, hStdSlot);
+
+    // WriteFile(rax, [rsp+0x30], 82, &[rsp+0x28], 0)
+    RtEmitU32Le(code, 1_220_643_144);
+    RtEmitU32Le(code, 807_687_309);
+    RtEmitByte(code, 65);
+    W64MovImm32(code, 184, RtBreadcrumbLineLen);
+    RtEmitU32Le(code, 608_996_684);
+    RtEmitByte(code, 40);
+    W64StoreRsp32(code, 32, 0);
+    W64StoreRsp32(code, 36, 0);
+    W64CallIat(code, writeSlot);
+
+    // ExitProcess(128 + trapCode); ud2
+    RtEmitByte(code, 141);
+    RtEmitByte(code, 139);
+    RtEmitU32Le(code, 128);
+    W64CallIat(code, exitSlot);
+    RtEmitByte(code, 15);
+    RtEmitByte(code, 11);
+}
+
+bool W64RecSym(
+    RtSymbols syms,
+    Text text,
+    u8 symId,
+    u8 cls,
+    u8 errAbi,
+    u8 argc,
+    u32 off,
+    u32 endOff,
+    u32 iatSlot,
+    str name,
+) {
+    var id = syms.Spawn();
+    if (syms.TryGet(id, out var s)) {
+        s.SymId = symId;
+        s.ClassBit = cls;
+        s.TargetId = RtTargetWin64;
+        s.Reachable = 1;
+        s.AbiKind = errAbi;
+        s.ArgCount = argc;
+        s.CodeOff = off;
+        s.CodeBytes = endOff -% off;
+        s.SyscallNr = 0;
+        s.IatSlot = iatSlot;
+        s.ClobberGprMask = Win64VolatileGprs;
+        s.Name = text.Intern(name);
+        return true;
+    }
+    return false;
+}
+
+bool W64Thunk(
+    RtSymbols syms,
+    Text text,
+    Arena code,
+    u8 symId,
+    u8 cls,
+    u8 errAbi,
+    u8 argc,
+    u32 iatSlot,
+    str name,
+) {
+    u32 off = code.UsedBytes;
+    W64Prologue(code, 40);
+    W64CallIat(code, iatSlot);
+    W64EpilogueRet(code, 40);
+    return W64RecSym(syms, text, symId, cls, errAbi, argc, off, code.UsedBytes, iatSlot, name);
+}
+
+pub bool RtWin64Emit(
+    u32 reachMask,
+    u8 stubMode,
+    u8 errAbi,
+    RtSymbols syms,
+    RtIatEntries iat,
+    Arena code,
+    Text text,
+) {
+    bool allOk = true;
+    if ((reachMask & 1) != 0) {
+        u32 ex = W64EnsureIat(iat, text, RtSymExit, "KERNEL32.dll", "ExitProcess");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymStart, RtMaskCore, errAbi, 0, ex, "_start");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymExit, RtMaskCore, errAbi, 1, ex, "rt_exit");
+    }
+    if ((reachMask & 4) != 0) {
+        u32 hs = W64EnsureIat(iat, text, RtSymWriteBytes, "KERNEL32.dll", "GetStdHandle");
+        u32 wf = W64EnsureIat(iat, text, RtSymWriteBytes, "KERNEL32.dll", "WriteFile");
+        u32 off = code.UsedBytes;
+        W64Prologue(code, 56);
+        W64MovImm32(code, 185, 4_294_967_285);
+        W64CallIat(code, hs);
+        W64CallIat(code, wf);
+        W64EpilogueRet(code, 56);
+        allOk = allOk && W64RecSym(syms, text, RtSymWriteBytes, RtMaskIo, errAbi, 3, off, code.UsedBytes, wf, "rt_write_bytes");
+    }
+    if ((reachMask & 2) != 0) {
+        u32 hs = W64EnsureIat(iat, text, RtSymTrapBreadcrumb, "KERNEL32.dll", "GetStdHandle");
+        u32 wf = W64EnsureIat(iat, text, RtSymTrapBreadcrumb, "KERNEL32.dll", "WriteFile");
+        u32 ex = W64EnsureIat(iat, text, RtSymTrapBreadcrumb, "KERNEL32.dll", "ExitProcess");
+        u32 bcOff = code.UsedBytes;
+        W64BreadcrumbBody(code, hs, wf, ex);
+        allOk = allOk && W64RecSym(syms, text, RtSymTrapBreadcrumb, RtMaskTrap, errAbi, 2, bcOff, code.UsedBytes, ex, "rt_trap_breadcrumb");
+        u32 lkOff = code.UsedBytes;
+        W64Prologue(code, 40);
+        W64MovImm32(code, 184, stubMode.ClampTo<u32>());
+        W64EpilogueRet(code, 40);
+        allOk = allOk && W64RecSym(syms, text, RtSymTrapLookup, RtMaskTrap, errAbi, 1, lkOff, code.UsedBytes, 0, "rt_trap_lookup");
+    }
+    if ((reachMask & 8) != 0) {
+        u32 va = W64EnsureIat(iat, text, RtSymVmReserve, "KERNEL32.dll", "VirtualAlloc");
+        u32 vp = W64EnsureIat(iat, text, RtSymVmProtect, "KERNEL32.dll", "VirtualProtect");
+        u32 vf = W64EnsureIat(iat, text, RtSymVmRelease, "KERNEL32.dll", "VirtualFree");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymVmReserve, RtMaskRegion, errAbi, 2, va, "vm_reserve");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymVmCommit, RtMaskRegion, errAbi, 2, va, "vm_commit");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymVmProtect, RtMaskRegion, errAbi, 3, vp, "vm_protect");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymVmRelease, RtMaskRegion, errAbi, 2, vf, "vm_release");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymRegionInit, RtMaskRegion, errAbi, 3, va, "region_init");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymRegionSpawn, RtMaskRegion, errAbi, 1, va, "region_spawn");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymRegionTryGet, RtMaskRegion, errAbi, 2, va, "region_try_get");
+    }
+    if ((reachMask & 16) != 0) {
+        u32 va = W64EnsureIat(iat, text, RtSymArenaInit, "KERNEL32.dll", "VirtualAlloc");
+        W64EnsureIat(iat, text, RtSymArenaInit, "KERNEL32.dll", "VirtualFree");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymArenaInit, RtMaskArenaText, errAbi, 2, va, "arena_init");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymTextInit, RtMaskArenaText, errAbi, 2, va, "text_init");
+    }
+    if ((reachMask & 32) != 0) {
+        W64EnsureIat(iat, text, RtSymFsRead, "KERNEL32.dll", "CreateFileA");
+        u32 rf = W64EnsureIat(iat, text, RtSymFsRead, "KERNEL32.dll", "ReadFile");
+        u32 wf = W64EnsureIat(iat, text, RtSymFsWrite, "KERNEL32.dll", "WriteFile");
+        W64EnsureIat(iat, text, RtSymFsRead, "KERNEL32.dll", "CloseHandle");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymFsRead, RtMaskFs, errAbi, 3, rf, "fs_read");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymFsWrite, RtMaskFs, errAbi, 3, wf, "fs_write");
+    }
+    if ((reachMask & 64) != 0) {
+        u32 ct = W64EnsureIat(iat, text, RtSymParInit, "KERNEL32.dll", "CreateThread");
+        W64EnsureIat(iat, text, RtSymParDispatch, "KERNEL32.dll", "WaitForSingleObject");
+        u32 woa = W64EnsureIat(
+            iat,
+            text,
+            RtSymParDispatch,
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "WaitOnAddress",
+        );
+
+        W64EnsureIat(
+            iat,
+            text,
+            RtSymParDispatch,
+            "api-ms-win-core-synch-l1-2-0.dll",
+            "WakeByAddressAll",
+        );
+
+        allOk = allOk && W64Thunk(syms, text, code, RtSymParInit, RtMaskPar, errAbi, 2, ct, "par_init");
+        allOk = allOk && W64Thunk(syms, text, code, RtSymParDispatch, RtMaskPar, errAbi, 3, woa, "par_dispatch");
+    }
+    return allOk;
+}
+
+pub u32 RtWin64EmitTrapStub(u8 trapCode, u8 stubMode, u32 bcHandlerOff, Arena code) {
+    if (stubMode == RtStubBare) {
+        RtEmitByte(code, 15);
+        RtEmitByte(code, 11);
+        return 2;
+    }
+    if (stubMode == RtStubShared) {
+        RtEmitByte(code, 106);
+        RtEmitByte(code, trapCode);
+        RtEmitByte(code, 235);
+        u32 nextOff = code.UsedBytes +% 1;
+        RtEmitByte(code, ((bcHandlerOff -% nextOff) & 255).ClampTo<u8>());
+        return 4;
+    }
+    RtEmitByte(code, 232);
+    u32 nextOff = code.UsedBytes +% 4;
+    RtEmitU32Le(code, bcHandlerOff -% nextOff);
+    return 5;
+}
+
+pub u32 RtWin64EmitCarryRet(bool isErr, Arena code) {
+    if (isErr) {
+        RtEmitByte(code, 249);
+    } else {
+        RtEmitByte(code, 248);
+    }
+    RtEmitByte(code, 195);
+    return 2;
+}
+
+pub u32 RtWin64BreadcrumbBytes(in RtSymbols syms) {
+    u32 count = syms.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (syms.TryGetAt(i, out var s)) {
+            if (s.TargetId == RtTargetWin64 && s.SymId == RtSymTrapBreadcrumb) {
+                return s.CodeBytes;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+claim "P5.4 Win64 minimal-IAT native runtime policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
