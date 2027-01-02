@@ -1825,7 +1825,7 @@ i32 AppProcessPackageEx(
         return 0;
     }
 
-    if (mode >= 5 && mode <= 11) {
+    if (mode >= 5 && mode <= 14) {
         u32 pkgBcastEmit = SubU32(mode, 4);
         u32 pkgSyntax = 0;
         if (pkgModSeen > 0 && mods.LiveCount > 0) {
@@ -2771,6 +2771,11 @@ i32 AppRunOptRegPerfStage(
     bool wantPerf = (inspectFlags & 64) != 0;
     bool wantRt = (inspectFlags & 128) != 0;
     bool wantX64 = (inspectFlags & 2_097_152) != 0 || emitKind >= 5;
+    bool wantArm64 = (inspectFlags & 4_194_304) != 0;
+    bool wantWasm = (inspectFlags & 8_388_608) != 0;
+    bool isWasmTarget = (inspectFlags & 16_777_216) != 0;
+    u32 enableMte = (inspectFlags >> 25) & 1;
+    u32 wasmSimd = (inspectFlags >> 26) & 1;
     bool wantJson = (inspectFlags & 8) != 0;
 
     using var pgoCounts = OptPgoCounts.Init();
@@ -2949,6 +2954,90 @@ i32 AppRunOptRegPerfStage(
     }
 
     if (emitKind >= 5) {
+        if (emitKind == 9 || emitKind == 10 || (isWasmTarget && emitKind == 5)) {
+            u8 wOut = WasmOutBinary;
+            if (emitKind == 10 || emitKind == 5) {
+                wOut = WasmOutWat;
+            }
+            WasmConfig wCfg = WasmDefaultConfig(
+                wOut,
+                wasmSimd,
+                dbgLines,
+                optMode,
+                isLib,
+                singleThr,
+            );
+
+            WasmReport wRep = AppRunWasmStage(
+                labelPath,
+                pgoPath,
+                wCfg,
+                true,
+                lFns,
+                lBlocks,
+                lInsts,
+                lOps,
+                lPhis,
+                lPhiArgs,
+                lVRegs,
+                lConsts,
+                text,
+            );
+
+            if (!wRep.Ok || wRep.VerifyErrors > 0) {
+                PrintStr("[ERROR] Native Wasm32 build failed (fail-closed)");
+                PrintU64("FirstErrKind", wRep.FirstErrKind);
+                return 1;
+            }
+            return 0;
+        }
+        if (emitKind == 8 || rtTargetId == RtTargetLinuxArm64 || rtTargetId == RtTargetMacosArm64) {
+            u8 aOut = Arm64OutAsm;
+            if (emitKind == 6) {
+                aOut = Arm64OutElf64;
+            } else if (emitKind == 8) {
+                aOut = Arm64OutMachO;
+            }
+            u8 aTgt = rtTargetId;
+            if (emitKind == 8) {
+                aTgt = RtTargetMacosArm64;
+            }
+            Arm64Config aCfg = Arm64DefaultConfig(
+                aTgt,
+                aOut,
+                isaLevel,
+                enableMte,
+                errAbi,
+                trapStubMode,
+                dbgLines,
+                optMode,
+                isLib,
+                singleThr,
+            );
+
+            Arm64Report aRep = AppRunArm64Stage(
+                labelPath,
+                pgoPath,
+                aCfg,
+                true,
+                lFns,
+                lBlocks,
+                lInsts,
+                lOps,
+                lPhis,
+                lPhiArgs,
+                lVRegs,
+                lConsts,
+                text,
+            );
+
+            if (!aRep.Ok || aRep.VerifyErrors > 0) {
+                PrintStr("[ERROR] Native ARM64 build failed (fail-closed)");
+                PrintU64("FirstErrKind", aRep.FirstErrKind);
+                return 1;
+            }
+            return 0;
+        }
         u8 outKind = SubU32(emitKind, 5).ClampTo<u8>();
         X64Config bCfg = X64DefaultConfig(
             rtTargetId,
@@ -3059,6 +3148,78 @@ i32 AppRunOptRegPerfStage(
         }
         if (wantX64) {
             jOk = jOk && AppSafeAppendStr(jOut, ",\"x64\":") && X64FormatReportJson(x64Rep, jOut);
+        }
+        if (wantArm64) {
+            u8 iaTgt = rtTargetId;
+            if (iaTgt != RtTargetLinuxArm64 && iaTgt != RtTargetMacosArm64) {
+                iaTgt = RtTargetLinuxArm64;
+            }
+            Arm64Config iaCfg = Arm64DefaultConfig(
+                iaTgt,
+                Arm64OutAsm,
+                isaLevel,
+                enableMte,
+                errAbi,
+                trapStubMode,
+                dbgLines,
+                optMode,
+                isLib,
+                singleThr,
+            );
+
+            Arm64Report iaRep = AppRunArm64Stage(
+                labelPath,
+                "",
+                iaCfg,
+                false,
+                lFns,
+                lBlocks,
+                lInsts,
+                lOps,
+                lPhis,
+                lPhiArgs,
+                lVRegs,
+                lConsts,
+                text,
+            );
+
+            if (!iaRep.Ok || iaRep.VerifyErrors > 0) {
+                PrintStr("[ERROR] Native ARM64 inspection failed (fail-closed)");
+                return 1;
+            }
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"arm64\":") && Arm64FormatReportJson(iaRep, jOut);
+        }
+        if (wantWasm) {
+            WasmConfig iwCfg = WasmDefaultConfig(
+                WasmOutBinary,
+                wasmSimd,
+                dbgLines,
+                optMode,
+                isLib,
+                singleThr,
+            );
+
+            WasmReport iwRep = AppRunWasmStage(
+                labelPath,
+                "",
+                iwCfg,
+                false,
+                lFns,
+                lBlocks,
+                lInsts,
+                lOps,
+                lPhis,
+                lPhiArgs,
+                lVRegs,
+                lConsts,
+                text,
+            );
+
+            if (!iwRep.Ok || iwRep.VerifyErrors > 0) {
+                PrintStr("[ERROR] Native Wasm32 inspection failed (fail-closed)");
+                return 1;
+            }
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"wasm\":") && WasmFormatReportJson(iwRep, jOut);
         }
         jOk = jOk && AppSafeAppendStr(jOut, "}");
         if (!jOk || AppBufTruncated(jOut)) {
@@ -3220,7 +3381,7 @@ i32 AppRunLirStage(
 
     if (
         emitKind >= 5
-        || (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128 | 2_097_152)) != 0)
+        || (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128 | 2_097_152 | 4_194_304 | 8_388_608)) != 0)
     ) {
         return AppRunOptRegPerfStage(
             labelPath,
@@ -3735,6 +3896,28 @@ i32 RunCliModeEx(
             );
         }
 
+        if (StrEq(cmd, "build-macho") || StrEq(cmd, "build-wasm") || StrEq(cmd, "build-wat")) {
+            u32 pMode = 12;
+            if (StrEq(cmd, "build-wasm")) {
+                pMode = 13;
+            } else if (StrEq(cmd, "build-wat")) {
+                pMode = 14;
+            }
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                pMode,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                proveJson,
+            );
+        }
+
         if (StrEq(cmd, "inspect")) {
             return AppProcessPackageEx(
                 filePath,
@@ -4036,6 +4219,9 @@ i32 RunCliModeEx(
             || StrEq(cmd, "build-asm")
             || StrEq(cmd, "build-elf-x64")
             || StrEq(cmd, "build-pe-x64")
+            || StrEq(cmd, "build-macho")
+            || StrEq(cmd, "build-wasm")
+            || StrEq(cmd, "build-wat")
             || StrEq(cmd, "inspect")
         ) {
             if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -4059,6 +4245,12 @@ i32 RunCliModeEx(
                 bckEmitKind = 6;
             } else if (StrEq(cmd, "build-pe-x64")) {
                 bckEmitKind = 7;
+            } else if (StrEq(cmd, "build-macho")) {
+                bckEmitKind = 8;
+            } else if (StrEq(cmd, "build-wasm")) {
+                bckEmitKind = 9;
+            } else if (StrEq(cmd, "build-wat")) {
+                bckEmitKind = 10;
             }
             using var bckEmptyPkgIr = MfstPackage.Init();
             return AppRunBcastLirEmit(
@@ -4357,6 +4549,9 @@ i32 RunCliModeEx(
         || StrEq(cmd, "build-asm")
         || StrEq(cmd, "build-elf-x64")
         || StrEq(cmd, "build-pe-x64")
+        || StrEq(cmd, "build-macho")
+        || StrEq(cmd, "build-wasm")
+        || StrEq(cmd, "build-wat")
         || StrEq(cmd, "inspect")
     ) {
         if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -4380,6 +4575,12 @@ i32 RunCliModeEx(
             dkEmitKind = 6;
         } else if (StrEq(cmd, "build-pe-x64")) {
             dkEmitKind = 7;
+        } else if (StrEq(cmd, "build-macho")) {
+            dkEmitKind = 8;
+        } else if (StrEq(cmd, "build-wasm")) {
+            dkEmitKind = 9;
+        } else if (StrEq(cmd, "build-wat")) {
+            dkEmitKind = 10;
         }
         using var dkEmptyPkgIr = MfstPackage.Init();
         return AppRunBcastLirEmit(
@@ -7011,6 +7212,7 @@ i32 Main() {
     }
     if (StrEq(arg1, "build") && argc >= 4) {
         u32 emitTarget = 0;
+        u32 emitExplicit = 0;
         u32 libMode = 0;
         u32 singleThread = 0;
         u32 optSize = 0;
@@ -7018,6 +7220,9 @@ i32 Main() {
         u32 bOptMode = 0;
         u32 bTarget = 1;
         u32 bTargetSet = 0;
+        u32 bIsWasm = 0;
+        u32 bMte = 0;
+        u32 bWasmSimd = 0;
         u32 bErrAbi = 0;
         u32 bStubMode = 0;
         u32 bIsa = 0;
@@ -7031,23 +7236,43 @@ i32 Main() {
             var ba = CliArgAt(bi);
             if (StrEq(ba, "--emit=dmeta")) {
                 emitTarget = 1;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=bcast")) {
                 emitTarget = 2;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=bcast-bin")) {
                 emitTarget = 3;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=lir")) {
                 emitTarget = 4;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=asm")) {
                 emitTarget = 5;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=elf")) {
                 emitTarget = 6;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=pe")) {
                 emitTarget = 7;
+                emitExplicit = 1;
+            } else if (StrEq(ba, "--emit=macho")) {
+                emitTarget = 8;
+                emitExplicit = 1;
+            } else if (StrEq(ba, "--emit=wasm")) {
+                emitTarget = 9;
+                emitExplicit = 1;
+                bIsWasm = 1;
+            } else if (StrEq(ba, "--emit=wat")) {
+                emitTarget = 10;
+                emitExplicit = 1;
+                bIsWasm = 1;
             } else if (StrEq(ba, "--emit=c-lib")) {
                 libMode = 1;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--emit=c23")) {
                 emitTarget = 0;
                 libMode = 0;
+                emitExplicit = 1;
             } else if (StrEq(ba, "--single-thread-deterministic")) {
                 singleThread = 1;
             } else if (StrEq(ba, "--opt=none")) {
@@ -7065,14 +7290,32 @@ i32 Main() {
             } else if (StrEq(ba, "--target=linux-x64") || StrEq(ba, "--target=sysv")) {
                 bTarget = 1;
                 bTargetSet = 1;
-            } else if (StrEq(ba, "--isa=sse2")) {
+            } else if (StrEq(ba, "--target=linux-arm64") || StrEq(ba, "--target=aapcs64")) {
+                bTarget = 2;
+                bTargetSet = 1;
+            } else if (StrEq(ba, "--target=macos-arm64")) {
+                bTarget = 3;
+                bTargetSet = 1;
+            } else if (StrEq(ba, "--target=wasm32") || StrEq(ba, "--target=wasm32-wasi")) {
+                bIsWasm = 1;
+            } else if (StrEq(ba, "--isa=sse2") || StrEq(ba, "--isa=neon")) {
                 bIsa = 0;
-            } else if (StrEq(ba, "--isa=avx2")) {
+            } else if (StrEq(ba, "--isa=avx2") || StrEq(ba, "--isa=sve2")) {
                 bIsa = 1;
             } else if (StrEq(ba, "--isa=avx512")) {
                 bIsa = 2;
+            } else if (StrEq(ba, "--isa=neon-mte")) {
+                bIsa = 2;
+                bMte = 1;
             } else if (StrEq(ba, "--isa=auto")) {
                 bIsa = 3;
+            } else if (StrEq(ba, "--isa=sve2-mte")) {
+                bIsa = 3;
+                bMte = 1;
+            } else if (StrEq(ba, "--isa=simd128")) {
+                bWasmSimd = 1;
+            } else if (StrEq(ba, "--mte")) {
+                bMte = 1;
             } else if (StrEq(ba, "--error-abi=struct")) {
                 bErrAbi = 0;
             } else if (StrEq(ba, "--error-abi=carry-flag")) {
@@ -7118,8 +7361,22 @@ i32 Main() {
         if (emitTarget == 1) {
             return RunCliMode("build-dmeta", inPath, outPath, 0);
         }
+        if (emitExplicit == 0 && (bTargetSet != 0 || bIsWasm != 0)) {
+            if (bIsWasm != 0) {
+                emitTarget = 9;
+            } else if (bTarget == 0) {
+                emitTarget = 7;
+            } else if (bTarget == 3) {
+                emitTarget = 8;
+            } else {
+                emitTarget = 6;
+            }
+        }
         if (bTargetSet == 0 && emitTarget == 7) {
             bTarget = 0;
+        }
+        if (bTargetSet == 0 && emitTarget == 8) {
+            bTarget = 3;
         }
         str buildCmd = "build";
         if (emitTarget == 2) {
@@ -7134,8 +7391,14 @@ i32 Main() {
             buildCmd = "build-elf-x64";
         } else if (emitTarget == 7) {
             buildCmd = "build-pe-x64";
+        } else if (emitTarget == 8) {
+            buildCmd = "build-macho";
+        } else if (emitTarget == 9) {
+            buildCmd = "build-wasm";
+        } else if (emitTarget == 10) {
+            buildCmd = "build-wat";
         }
-        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20);
+        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20) | (bIsWasm << 24) | (bMte << 25) | (bWasmSimd << 26);
         return RunCliModeEx(
             buildCmd,
             inPath,
@@ -7163,6 +7426,9 @@ i32 Main() {
         u32 trapStubMode = 0;
         u32 insIsa = 0;
         u32 insDbg = 0;
+        u32 insIsWasm = 0;
+        u32 insMte = 0;
+        u32 insWasmSimd = 0;
         using var pgoPathBuf = Arena.Scratch(4.KB);
         u32 ii = 2;
         if (ii < argc && StrEq(CliArgAt(ii), "perf")) {
@@ -7188,14 +7454,29 @@ i32 Main() {
                 insFlags = insFlags | 128;
             } else if (StrEq(ia, "--x64")) {
                 insFlags = insFlags | 2_097_152;
-            } else if (StrEq(ia, "--isa=sse2")) {
+            } else if (StrEq(ia, "--arm64")) {
+                insFlags = insFlags | 4_194_304;
+            } else if (StrEq(ia, "--wasm")) {
+                insFlags = insFlags | 8_388_608;
+                insIsWasm = 1;
+            } else if (StrEq(ia, "--isa=sse2") || StrEq(ia, "--isa=neon")) {
                 insIsa = 0;
-            } else if (StrEq(ia, "--isa=avx2")) {
+            } else if (StrEq(ia, "--isa=avx2") || StrEq(ia, "--isa=sve2")) {
                 insIsa = 1;
             } else if (StrEq(ia, "--isa=avx512")) {
                 insIsa = 2;
+            } else if (StrEq(ia, "--isa=neon-mte")) {
+                insIsa = 2;
+                insMte = 1;
             } else if (StrEq(ia, "--isa=auto")) {
                 insIsa = 3;
+            } else if (StrEq(ia, "--isa=sve2-mte")) {
+                insIsa = 3;
+                insMte = 1;
+            } else if (StrEq(ia, "--isa=simd128")) {
+                insWasmSimd = 1;
+            } else if (StrEq(ia, "--mte")) {
+                insMte = 1;
             } else if (StrEq(ia, "--debug-lines")) {
                 insDbg = 1;
             } else if (StrEq(ia, "--error-abi=struct")) {
@@ -7230,6 +7511,8 @@ i32 Main() {
                 targetAbi = 2;
             } else if (StrEq(ia, "--target=macos-arm64")) {
                 targetAbi = 3;
+            } else if (StrEq(ia, "--target=wasm32") || StrEq(ia, "--target=wasm32-wasi")) {
+                insIsWasm = 1;
             } else if (AppExtractFlagValue(ia, "--pgo=", pgoPathBuf)) {
                 insFlags = insFlags | 16;
             } else if (StrEq(ia, "--prove-elide") || StrEq(ia, "--release")) {
@@ -7251,10 +7534,10 @@ i32 Main() {
             PrintStr("error: `dekker1 inspect` requires a `<file.dk|file.bck|dekker.toml>` target");
             return 2;
         }
-        if ((insFlags & (7 | 16 | 32 | 64 | 128 | 2_097_152)) == 0) {
+        if ((insFlags & (7 | 16 | 32 | 64 | 128 | 2_097_152 | 4_194_304 | 8_388_608)) == 0) {
             insFlags = insFlags | 7;
         }
-        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13) | (errAbi << 14) | (singleThr << 15) | (trapStubMode << 16) | (insIsa << 18) | (insDbg << 20);
+        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13) | (errAbi << 14) | (singleThr << 15) | (trapStubMode << 16) | (insIsa << 18) | (insDbg << 20) | (insIsWasm << 24) | (insMte << 25) | (insWasmSimd << 26);
         return RunCliModeEx(
             "inspect",
             insPath,
