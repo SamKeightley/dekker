@@ -55,6 +55,7 @@
 | `crates/ulsc-infer` | 5-pass modular whole-function inference solving QTT multiplicities (`0, 1, omega`), reference capabilities (`tag < val < mut < iso`), and 4 laminar escape strata (`S0..S3`). |
 | `crates/ulsc-verify` | Pairwise disjoint syntactic access-path verifier (`in`/`inout`) and `QF_LIA` difference-bound `MustGuard` dominator bounds-check elider. |
 | `crates/ulsc-lens` | Bidirectional surface projections across Skin `-1` (`.ulsc` Assembly/Physics), Skin `0` (`.bck` `k=1 LL(1)`), `.dek` (C#/C++), `.pyk` (Pythonic), `.rsk` (Rust/ML), and `.ulsci` Markov Contract Cones (`-61.7%` to `-66.1%` context tokens). |
+| `crates/ulsc-c11` | ISO C11/C23 surface docking (`ulsc cc`, Skin 4) lowering C onto the Plane-0 RVSDG and `UlscCapsule` UB proofs. |
 | `crates/ulsc-codegen-c23` | Dual-mode freestanding ISO C11/C23 backend emitting both `portable_baseline` and `bare_metal_roofline` ABI profiles from one Plane-0 graph. |
 | `crates/ulsc-codegen-native` | Direct x86-64 machine-byte encoder (`CF=1` Carry-Flag zero-unwind error ABI, `-38.9%` to `-39.5%` smaller `.text` than `gcc -O3`) and zero-linker standalone `ELF64` builder. |
 | `crates/ulsc-cli` | Unified `ulsc` CLI exercising Skin `-1` assembly projection, `.ulsci` Markov cones, `QF_LIA` dominator elision, and dual-mode C23 lowering. |
@@ -64,7 +65,7 @@
 ## Quickstart & Verification
 
 ```bash
-# Build and run all unit tests across all 8 workspace crates
+# Build and run all unit tests across all 9 workspace crates
 cargo test --workspace
 
 # Enforce strict zero-warning Clippy (all + pedantic)
@@ -81,10 +82,10 @@ python3 scripts/ulsc_verifier_suite.py
 
 ## Specification & Research Library
 
-- **Core Specifications (`01`–`13`):** [`docs/specs/`](./docs/specs/) — Full progression from minimal orthogonal primitives (`01`), storage/VCS (`02`), multi-skin lowering (`03`), bidirectional lens laws (`04`), 3-plane `BCAST` hashing (`05`), transcompiler prototype (`06`), 5-pass capability/stratum inference (`07`), Rust workspace architecture (`08`), 7 bifurcated `PolicySwitches` (`09`), 4-skin lenses & `.ulsci` Markov cones (`10`), dual-mode C23 benchmarks (`11`), direct x86-64 / `ELF64` emission (`12`), to the **ULSC Master Charter & `.ulsc` EBNF Grammar (`13`)**.
+- **Core Specifications (`01`–`15`):** [`docs/specs/`](./docs/specs/) — Full progression from minimal orthogonal primitives (`01`), storage/VCS (`02`), multi-skin lowering (`03`), bidirectional lens laws (`04`), 3-plane `BCAST` hashing (`05`), transcompiler prototype (`06`), 5-pass capability/stratum inference (`07`), Rust workspace architecture (`08`), 7 bifurcated `PolicySwitches` (`09`), 4-skin lenses & `.ulsci` Markov cones (`10`), dual-mode C23 benchmarks (`11`), direct x86-64 / `ELF64` emission (`12`), the **ULSC Master Charter & `.ulsc` EBNF Grammar (`13`)**, ISO C11/C23 surface docking (`14`), to the ARM64 silicon axiom catalog & `ELF64` backend (`15`).
 - **Research Monographs:** [`docs/research/`](./docs/research/) — Comparative compiler architecture audit, ISO C11/C23 CompCert `(BlockId, Offset)` provenance bridge, and Stratum-0 CHAM silicon proof-soup theory.
 - **Executable Milestone Suites:** [`prototypes/`](./prototypes/) & [`scripts/ulsc_verifier_suite.py`](./scripts/ulsc_verifier_suite.py).
-- **`New Language Dev` Research Library & Reference Snippets (`00`–`12`):** [`library/README.md`](./library/README.md) & [`library/snippets/README.md`](./library/snippets/README.md) (`python3 library/snippets/run_all_snippets.py`).
+- **`New Language Dev` Research Library & Reference Snippets (`00`–`12`):** [`library/README.md`](../library/README.md) & [`library/snippets/README.md`](../library/snippets/README.md) (`python3 library/snippets/run_all_snippets.py`).
 
 ## License
 
