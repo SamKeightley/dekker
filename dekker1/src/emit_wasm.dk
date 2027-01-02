@@ -1065,6 +1065,52 @@ pub WasmReport WasmEmitModule(
     };
 }
 
+pub bool WasmFormatWat(
+    WasmConfig cfg,
+    WasmReport rep,
+    in X64FnOffsets fnOffs,
+    in Text text,
+    Arena dst,
+) {
+    bool g = WasmAppendStr(dst, "(module ;; Dekker1 P5.6 wasm32-wasi simd128=") && WasmAppendU32(dst, cfg.EnableSimd128.ProvenTo<u32>()) && WasmAppendStr(dst, "\n");
+    if (rep.ImportCount > 0) {
+        g = g && WasmAppendStr(dst, "  (import \"wasi_snapshot_preview1\" \"fd_write\" (func $fd_write (param i32 i32 i32 i32) (result i32)))\n");
+    }
+    g = g && WasmAppendStr(dst, "  (memory (export \"memory\") ") && WasmAppendU32(dst, rep.MemoryPages) && WasmAppendStr(dst, ")\n");
+    g = g && WasmAppendStr(dst, "  ;; data raw=") && WasmAppendU32(dst, rep.DataRawBytes) && WasmAppendStr(dst, "B merged=") && WasmAppendU32(dst, rep.DataMergedBytes) && WasmAppendStr(dst, "B suffix_saved=") && WasmAppendU32(dst, rep.SuffixSavedBytes) && WasmAppendStr(dst, "B\n");
+    u32 i = 0;
+    while (i < fnOffs.LiveCount && i < 256 && g) {
+        if (fnOffs.TryGetAt(i, out var fo)) {
+            if (fo.CodeOff != u32.MaxValue) {
+                g = g && WasmAppendStr(dst, "  (func $") && WasmAppendStr(dst, text.Get(fo.Name)) && WasmAppendStr(dst, " (result i64) ;; idx=") && WasmAppendU32(dst, fo.CodeOff) && WasmAppendStr(dst, " bytes=") && WasmAppendU32(dst, fo.CodeBytes) && WasmAppendStr(dst, ")\n");
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return g && WasmAppendStr(dst, ")\n");
+}
+
+pub bool WasmFormatReportJson(WasmReport rep, Arena dst) {
+    str okS = "false";
+    if (rep.Ok) {
+        okS = "true";
+    }
+    str outS = "wasm";
+    if (rep.OutKind == WasmOutWat) {
+        outS = "wat";
+    }
+    bool g = WasmAppendStr(dst, "{\"ok\":") && WasmAppendStr(dst, okS) && WasmAppendStr(dst, ",\"target\":\"wasm32\",\"out_kind\":\"") && WasmAppendStr(dst, outS);
+    g = g && WasmAppendStr(dst, "\",\"simd128\":") && WasmAppendU32(dst, rep.Simd128Enabled.ProvenTo<u32>());
+    g = g && WasmAppendStr(dst, ",\"fns\":") && WasmAppendU32(dst, rep.FnCount) && WasmAppendStr(dst, ",\"imports\":") && WasmAppendU32(dst, rep.ImportCount);
+    g = g && WasmAppendStr(dst, ",\"code_bytes\":") && WasmAppendU32(dst, rep.CodeBytes);
+    g = g && WasmAppendStr(dst, ",\"data_raw_bytes\":") && WasmAppendU32(dst, rep.DataRawBytes);
+    g = g && WasmAppendStr(dst, ",\"data_merged_bytes\":") && WasmAppendU32(dst, rep.DataMergedBytes);
+    g = g && WasmAppendStr(dst, ",\"suffix_saved_bytes\":") && WasmAppendU32(dst, rep.SuffixSavedBytes);
+    g = g && WasmAppendStr(dst, ",\"total_bin_bytes\":") && WasmAppendU32(dst, rep.TotalBinBytes);
+    g = g && WasmAppendStr(dst, ",\"simd_ops\":") && WasmAppendU32(dst, rep.SimdOps) && WasmAppendStr(dst, ",\"trap_ops\":") && WasmAppendU32(dst, rep.TrapOps);
+    return g && WasmAppendStr(dst, ",\"memory_pages\":") && WasmAppendU32(dst, rep.MemoryPages) && WasmAppendStr(dst, ",\"verify_errors\":") && WasmAppendU32(dst, rep.VerifyErrors) && WasmAppendStr(dst, "}");
+}
+
 claim "P5.6 Wasm32 codegen policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
