@@ -368,6 +368,318 @@ bool WasmEmitCheckedArith(
     return g && WasmGet(body, tmpA) && WasmSet(body, dL);
 }
 
+u32 WasmClampBlockIdx(u32 blkId, u32 bFirst, u32 bCount) {
+    if (blkId < bFirst) {
+        return 0;
+    }
+    u32 rel = SubU32(blkId, bFirst);
+    if (rel >= bCount) {
+        return 0;
+    }
+    return rel;
+}
+
+WasmFnCounts WasmLowerFnBody(
+    WasmConfig cfg,
+    u32 fnId,
+    bool hasPrint,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    in X64RdataStrs strs,
+    in X64FnOffsets fnOffs,
+    Arena body,
+) {
+    body.Reset();
+    u32 bFirst = 0;
+    u32 bCount = 0;
+    u32 vFirst = 0;
+    u32 vCount = 0;
+    u32 pCnt = 0;
+    if (fns.TryGetAt(fnId, out var fn)) {
+        bFirst = fn.BlockFirst;
+        bCount = fn.BlockCount;
+        vFirst = fn.VRegFirst;
+        vCount = fn.VRegCount;
+        pCnt = fn.ParamCount;
+    }
+    if (pCnt > 8) {
+        pCnt = 8;
+    }
+    bool useLoop = bCount > 1;
+    if (!useLoop && bCount == 1) {
+        if (blocks.TryGetAt(bFirst, out var b0)) {
+            u32 k = 0;
+            while (k < b0.InstCount) {
+                if (insts.TryGetAt(AddU32(b0.InstFirst, k), out var i0)) {
+                    if (i0.Op == LirOpBr || i0.Op == LirOpCondBr) {
+                        useLoop = true;
+                        break;
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+        }
+    }
+    u32 tmpA = AddU32(pCnt, vCount);
+    u32 pcL = AddU32(tmpA, 2);
+
+    // Local decls: (vCount + 2) x i64, plus 1 x i32 ($pc) when useLoop
+    bool g = true;
+    if (useLoop) {
+        g = X64PutU8(body, 2) && WasmPutUleb32(body, AddU32(vCount, 2)) && X64PutU8(body, 0x7E) && X64PutU8(body, 1) && X64PutU8(body, 0x7F);
+        g = g && WasmI32Const(body, 0) && WasmSet(body, pcL) && X64PutU8(body, 0x03) && X64PutU8(body, 0x40);
+    } else {
+        g = X64PutU8(body, 1) && WasmPutUleb32(body, AddU32(vCount, 2)) && X64PutU8(body, 0x7E);
+    }
+    u32 simdCnt = 0;
+    u32 trapCnt = 0;
+    u32 fnvPrintStr = WasmFnv32("PrintStr");
+    u32 fnvPrint = WasmFnv32("Print");
+    u32 bi = 0;
+    while (bi < bCount && g) {
+        u32 blkId = AddU32(bFirst, bi);
+        if (useLoop) {
+            g = g && WasmGet(body, pcL) && WasmI32Const(body, bi) && X64PutU8(body, 0x46) && X64PutU8(body, 0x04) && X64PutU8(body, 0x40);
+        }
+        u32 iFirst = 0;
+        u32 iCount = 0;
+        if (blocks.TryGetAt(blkId, out var blk)) {
+            iFirst = blk.InstFirst;
+            iCount = blk.InstCount;
+        }
+        u32 ii = 0;
+        while (ii < iCount && g) {
+            if (insts.TryGetAt(AddU32(iFirst, ii), out var ins)) {
+                u8 op = ins.Op;
+                u32 dL = WasmVRegLocal(pCnt, vFirst, vCount, ins.DstVReg);
+                u32 aL = WasmVRegLocal(pCnt, vFirst, vCount, ins.SrcA);
+                u32 bL = WasmVRegLocal(pCnt, vFirst, vCount, ins.SrcB);
+                if (op == LirOpConstInt || op == LirOpConstF32 || op == LirOpConstF64) {
+                    u64 val = 0;
+                    if (ins.SrcA < consts.LiveCount) {
+                        if (consts.TryGetAt(ins.SrcA, out var c)) {
+                            val = c.IntVal;
+                        }
+                    }
+                    g = g && WasmI64Const(body, val) && WasmSet(body, dL);
+                } else if (op == LirOpConstStr) {
+                    u32 off = WasmDataBase;
+                    if (ins.SrcA < consts.LiveCount) {
+                        if (consts.TryGetAt(ins.SrcA, out var cs)) {
+                            off = WasmFindStrOff(strs, cs.Sym);
+                        }
+                    }
+                    g = g && WasmI64Const(body, off.ProvenTo<u64>()) && WasmSet(body, dL);
+                } else if (
+                    op == LirOpCopy
+                    || op == LirOpZExt
+                    || op == LirOpSExt
+                    || op == LirOpTrunc
+                ) {
+                    g = g && WasmGet(body, aL) && WasmSet(body, dL);
+                } else if (op == LirOpParam) {
+                    if (ins.SrcA < pCnt) {
+                        g = g && WasmGet(body, ins.SrcA) && WasmSet(body, dL);
+                    } else {
+                        g = g && WasmI64Const(body, 0) && WasmSet(body, dL);
+                    }
+                } else if (
+                    op == LirOpAdd
+                    || op == LirOpAddTrap
+                    || op == LirOpSub
+                    || op == LirOpSubTrap
+                    || op == LirOpMul
+                    || op == LirOpMulTrap
+                ) {
+                    if (cfg.EnableSimd128 != 0 && (ins.Flags & LirIflagSimd) != 0) {
+                        simdCnt = AddU32(simdCnt, 1);
+                    }
+                    if (
+                        (op == LirOpAddTrap || op == LirOpSubTrap || op == LirOpMulTrap)
+                        && (ins.Flags & LirIflagProvenNoTrap) == 0
+                    ) {
+                        trapCnt = AddU32(trapCnt, 1);
+                    }
+                    g = g && WasmEmitCheckedArith(cfg, op, ins.Ty, ins.Flags, aL, bL, dL, tmpA, body);
+                } else if (
+                    (op >= LirOpSDiv && op <= LirOpURem)
+                    || (op >= LirOpSDivTrap && op <= LirOpURemTrap)
+                ) {
+                    if (op >= LirOpSDivTrap && (ins.Flags & LirIflagProvenNoTrap) == 0) {
+                        g = g && WasmGet(body, bL) && X64PutU8(body, 0x50) && X64PutU8(body, 0x04) && X64PutU8(body, 0x40) && X64PutU8(body, 0x00) && X64PutU8(body, 0x0B);
+                        trapCnt = AddU32(trapCnt, 1);
+                    }
+                    u8 dop = 0x7F;
+                    if (op == LirOpUDiv || op == LirOpUDivTrap) {
+                        dop = 0x80;
+                    } else if (op == LirOpSRem || op == LirOpSRemTrap) {
+                        dop = 0x81;
+                    } else if (op == LirOpURem || op == LirOpURemTrap) {
+                        dop = 0x82;
+                    }
+                    g = g && WasmGet(body, aL) && WasmGet(body, bL) && X64PutU8(body, dop) && WasmSet(body, dL);
+                } else if (op == LirOpNot) {
+                    g = g && WasmGet(body, aL) && WasmI64Const(body, u64.MaxValue) && X64PutU8(body, 0x85) && WasmSet(body, dL);
+                } else if (op == LirOpNeg) {
+                    g = g && WasmI64Const(body, 0) && WasmGet(body, aL) && X64PutU8(body, 0x7D) && WasmSet(body, dL);
+                } else if (
+                    op == LirOpAnd
+                    || op == LirOpOr
+                    || op == LirOpXor
+                    || op == LirOpShl
+                    || op == LirOpShlTrap
+                    || op == LirOpLShr
+                    || op == LirOpAShr
+                ) {
+                    u8 bop = 0x83;
+                    if (op == LirOpOr) {
+                        bop = 0x84;
+                    } else if (op == LirOpXor) {
+                        bop = 0x85;
+                    } else if (op == LirOpShl || op == LirOpShlTrap) {
+                        bop = 0x86;
+                    } else if (op == LirOpAShr) {
+                        bop = 0x87;
+                    } else if (op == LirOpLShr) {
+                        bop = 0x88;
+                    }
+                    g = g && WasmGet(body, aL) && WasmGet(body, bL) && X64PutU8(body, bop) && WasmSet(body, dL);
+                } else if (op >= LirOpFAdd && op <= LirOpFDiv) {
+                    u8 fop = 0xA0;
+                    if (op == LirOpFSub) {
+                        fop = 0xA1;
+                    } else if (op == LirOpFMul) {
+                        fop = 0xA2;
+                    } else if (op == LirOpFDiv) {
+                        fop = 0xA3;
+                    }
+                    g = g && WasmGet(body, aL) && X64PutU8(body, 0xBF) && WasmGet(body, bL) && X64PutU8(body, 0xBF);
+                    g = g && X64PutU8(body, fop) && X64PutU8(body, 0xBD) && WasmSet(body, dL);
+                } else if (op == LirOpFNeg) {
+                    g = g && WasmGet(body, aL) && X64PutU8(body, 0xBF) && X64PutU8(body, 0x9A) && X64PutU8(body, 0xBD) && WasmSet(body, dL);
+                } else if (op >= LirOpICmpEq && op <= LirOpICmpULe) {
+                    u8 cop = 0x51;
+                    if (op == LirOpICmpNe) {
+                        cop = 0x52;
+                    } else if (op == LirOpICmpSLt) {
+                        cop = 0x53;
+                    } else if (op == LirOpICmpSLe) {
+                        cop = 0x57;
+                    } else if (op == LirOpICmpULt) {
+                        cop = 0x54;
+                    } else if (op == LirOpICmpULe) {
+                        cop = 0x58;
+                    }
+                    g = g && WasmGet(body, aL) && WasmGet(body, bL) && X64PutU8(body, cop) && X64PutU8(body, 0xAD) && WasmSet(body, dL);
+                } else if (op == LirOpSelect) {
+                    u32 eL = WasmVRegLocal(pCnt, vFirst, vCount, ins.Extra);
+                    g = g && WasmGet(body, bL) && WasmGet(body, eL) && WasmGet(body, aL);
+                    g = g && X64PutU8(body, 0x50) && X64PutU8(body, 0x45) && X64PutU8(body, 0x1B) && WasmSet(body, dL);
+                } else if (op == LirOpLoad) {
+                    g = g && WasmGet(body, aL) && X64PutU8(body, 0xA7) && X64PutU8(body, 0x29) && X64PutU8(body, 3) && X64PutU8(body, 0) && WasmSet(body, dL);
+                } else if (op == LirOpStore || op == LirOpStoreNt || op == LirOpStoreColNt) {
+                    g = g && WasmGet(body, aL) && X64PutU8(body, 0xA7) && WasmGet(body, bL) && X64PutU8(body, 0x37) && X64PutU8(body, 3) && X64PutU8(body, 0);
+                } else if (op == LirOpBr && useLoop) {
+                    g = g && WasmEmitPhiCopies(blocks, phis, phiArgs, pCnt, vFirst, vCount, blkId, ins.SrcA, body);
+                    g = g && WasmI32Const(body, WasmClampBlockIdx(ins.SrcA, bFirst, bCount)) && WasmSet(body, pcL) && X64PutU8(body, 0x0C) && X64PutU8(body, 1);
+                } else if (op == LirOpCondBr && useLoop) {
+                    g = g && WasmGet(body, aL) && X64PutU8(body, 0x50) && X64PutU8(body, 0x45) && X64PutU8(body, 0x04) && X64PutU8(body, 0x40);
+                    g = g && WasmEmitPhiCopies(blocks, phis, phiArgs, pCnt, vFirst, vCount, blkId, ins.SrcB, body);
+                    g = g && WasmI32Const(body, WasmClampBlockIdx(ins.SrcB, bFirst, bCount)) && WasmSet(body, pcL) && X64PutU8(body, 0x0C) && X64PutU8(body, 2);
+                    g = g && X64PutU8(body, 0x05);
+                    g = g && WasmEmitPhiCopies(blocks, phis, phiArgs, pCnt, vFirst, vCount, blkId, ins.Extra, body);
+                    g = g && WasmI32Const(body, WasmClampBlockIdx(ins.Extra, bFirst, bCount)) && WasmSet(body, pcL) && X64PutU8(body, 0x0C) && X64PutU8(body, 2);
+                    g = g && X64PutU8(body, 0x0B);
+                } else if (op == LirOpCall) {
+                    u32 calleeIdx = u32.MaxValue;
+                    u32 calleeParams = 0;
+                    if (ins.SrcA < fnOffs.LiveCount) {
+                        if (fnOffs.TryGetAt(ins.SrcA, out var cf)) {
+                            calleeIdx = cf.CodeOff;
+                            calleeParams = cf.PrologueBytes;
+                        }
+                    }
+                    if (calleeIdx != u32.MaxValue) {
+                        u32 ai = 0;
+                        while (ai < calleeParams && g) {
+                            if (ai < ins.OpCount && AddU32(ins.OpFirst, ai) < ops.LiveCount) {
+                                if (ops.TryGetAt(AddU32(ins.OpFirst, ai), out var ao)) {
+                                    g = g && WasmGet(body, WasmVRegLocal(pCnt, vFirst, vCount, ao.VRegOrVal));
+                                } else {
+                                    g = g && WasmI64Const(body, 0);
+                                }
+                            } else {
+                                g = g && WasmI64Const(body, 0);
+                            }
+                            ai = AddU32(ai, 1);
+                        }
+                        g = g && X64PutU8(body, 0x10) && WasmPutUleb32(body, calleeIdx);
+                        if (ins.DstVReg != u32.MaxValue) {
+                            g = g && WasmSet(body, dL);
+                        } else {
+                            g = g && X64PutU8(body, 0x1A);
+                        }
+                    } else if (ins.DstVReg != u32.MaxValue) {
+                        g = g && WasmI64Const(body, 0) && WasmSet(body, dL);
+                    }
+                } else if (op == LirOpCallReg) {
+                    u64 cKey = WasmLookupConstU64(vregs, insts, consts, ins.SrcA);
+                    if (
+                        hasPrint
+                        && (cKey == fnvPrintStr.ProvenTo<u64>() || cKey == fnvPrint.ProvenTo<u64>())
+                    ) {
+                        if (ins.OpCount >= 1 && ins.OpFirst < ops.LiveCount) {
+                            if (ops.TryGetAt(ins.OpFirst, out var pa0)) {
+                                g = g && WasmGet(body, WasmVRegLocal(pCnt, vFirst, vCount, pa0.VRegOrVal));
+                            } else {
+                                g = g && WasmI64Const(body, WasmDataBase.ProvenTo<u64>());
+                            }
+                        } else {
+                            g = g && WasmI64Const(body, WasmDataBase.ProvenTo<u64>());
+                        }
+                        g = g && X64PutU8(body, 0x10) && WasmPutUleb32(body, 1);
+                        if (ins.DstVReg != u32.MaxValue) {
+                            g = g && WasmSet(body, dL);
+                        } else {
+                            g = g && X64PutU8(body, 0x1A);
+                        }
+                    } else if (ins.DstVReg != u32.MaxValue) {
+                        g = g && WasmI64Const(body, 0) && WasmSet(body, dL);
+                    }
+                } else if (op == LirOpRet) {
+                    if (ins.SrcA != u32.MaxValue) {
+                        g = g && WasmGet(body, aL);
+                    } else {
+                        g = g && WasmI64Const(body, 0);
+                    }
+                    g = g && X64PutU8(body, 0x0F);
+                } else if (op == LirOpTrap) {
+                    g = g && X64PutU8(body, 0x00);
+                    trapCnt = AddU32(trapCnt, 1);
+                } else if (ins.DstVReg != u32.MaxValue) {
+                    g = g && WasmI64Const(body, 0) && WasmSet(body, dL);
+                }
+            }
+            ii = AddU32(ii, 1);
+        }
+        if (useLoop) {
+            g = g && X64PutU8(body, 0x0B);
+        }
+        bi = AddU32(bi, 1);
+    }
+    if (useLoop) {
+        g = g && X64PutU8(body, 0x0B);
+    }
+    g = g && WasmI64Const(body, 0) && X64PutU8(body, 0x0B);
+    return WasmFnCounts { SimdOps = simdCnt, TrapOps = trapCnt, Ok = g };
+}
+
 claim "P5.6 Wasm32 codegen policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
