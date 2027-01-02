@@ -1,0 +1,4802 @@
+//! Stage 1 Fail-Closed SSA LIR Verifier & Cooper-Harvey-Kennedy Dominators (P5.1).
+//!
+//! Enforces all 8 fail-closed SSA/CFG/Stratum/B3/Dyn invariants (V1-V8) across
+//! flat SoA SSA LIR regions and computes exact Cooper-Harvey-Kennedy immediate
+//! dominators (`IdomBlock`) on every basic block with zero dynamic heap growth
+//! and zero recursion.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.LirVerify;
+
+using Dekker1.Ast;
+using Dekker1.BcastIr;
+using Dekker1.Diag;
+using Dekker1.LirIr;
+using Dekker1.Token;
+
+// ============================================================================
+// Private [Static] Verifier Scratch Slabs (Zero Heap, `Lirv*` prefix)
+// ============================================================================
+[Static]
+region LirvState[128] {
+    u32 ErrorCount;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u32 FirstErrBlock;
+    u32 FirstErrInst;
+    u32 CheckedFns;
+    u32 CheckedBlocks;
+    u32 CheckedInsts;
+    u32 CheckedPhis;
+    u32 CheckedVRegs;
+    u32 CheckedDynTables;
+    u32 Overflowed;
+}
+
+// Deferred diagnostic queue flushed via EmitDiag at top of LirVerifyModule
+// to keep deep verifier call chains well inside MaxStackBytes = 4096.
+[Static]
+region LirvPendingDiags[256] {
+    u32 Line;
+    TextId Msg;
+}
+
+[Static]
+region LirvFnFlags[8_192] {
+    u8 V1Ok;
+    u8 V2Ok;
+    u8 V3Ok;
+    u8 V4Ok;
+}
+
+// 262,144-bit occupancy tables for non-overlapping LirPreds / LirSuccs slices
+[Static]
+region LirvPredBits[4_096] {
+    u64 Bits;
+}
+
+[Static]
+region LirvSuccBits[4_096] {
+    u64 Bits;
+}
+
+// 1,048,576-bit occupancy table for non-overlapping LirOps slices
+[Static]
+region LirvOpBits[16_384] {
+    u64 Bits;
+}
+
+// Iterative DFS stack (V4)
+[Static]
+region LirvDfsStack[8_192] {
+    u32 LocalBlk;
+    u32 NextSuccIdx;
+}
+
+// Per-function basic-block dominator & traversal metadata (<= 8,192 blocks/fn)
+[Static]
+region LirvBlkMeta[8_192] {
+    u32 Visited;
+    u32 RpoNum;
+    u32 RpoOrder;
+    u32 LocalIdom;
+    u32 PostOrder;
+}
+
+// Per-function VReg single-def, dominance & S0 scratch metadata (<= 65,536 vregs/fn)
+[Static]
+region LirvVRegMeta[65_536] {
+    u32 DefSeen;
+    u32 DefBlock;
+    u8 DefKind;
+    u32 DefLocalIdx;
+    u8 DefOp;
+    u8 IsS0Handle;
+    u8 IsScratchMark;
+    u32 MarkOrigin;
+}
+
+// ============================================================================
+// Section 1: Range, Bitset, Slab Preparation & Diagnostic Helpers
+// ============================================================================
+bool LirvRangeOk(u32 first, u32 count, u32 limit) {
+    if (count > limit) {
+        return false;
+    }
+    return first <= SubU32(limit, count);
+}
+
+bool LirvBlockInFn(u32 bid, u32 fnBlockFirst, u32 fnBlockEnd) {
+    return bid >= fnBlockFirst && bid < fnBlockEnd;
+}
+
+bool LirvVRegInFn(u32 vid, u32 fnVRegFirst, u32 fnVRegEnd) {
+    return vid >= fnVRegFirst && vid < fnVRegEnd;
+}
+
+u32 LirvWordCount(u32 liveCount) {
+    if (liveCount == 0) {
+        return 0;
+    }
+    return AddU32(SubU32(liveCount, 1) / 64, 1);
+}
+
+u64 LirvBit64(u32 idx) {
+    u64 one = 1;
+    u64 idx64 = idx.ProvenTo<u64>();
+    u64 shift = idx64 & 63;
+    return one << shift;
+}
+
+bool LirvInitState(LirvState st) {
+    if (st.LiveCount == 0) {
+        var sid = st.Spawn();
+        if (sid.Slot != 0) {
+            return false;
+        }
+    }
+    if (st.TryGetAt(0, out var s)) {
+        s.ErrorCount = 0;
+        s.FirstErrKind = 0;
+        s.FirstErrFn = u32.MaxValue;
+        s.FirstErrBlock = u32.MaxValue;
+        s.FirstErrInst = u32.MaxValue;
+        s.CheckedFns = 0;
+        s.CheckedBlocks = 0;
+        s.CheckedInsts = 0;
+        s.CheckedPhis = 0;
+        s.CheckedVRegs = 0;
+        s.CheckedDynTables = 0;
+        s.Overflowed = 0;
+        return true;
+    }
+    return false;
+}
+
+void LirvMarkOverflow(LirvState st) {
+    if (st.TryGetAt(0, out var s)) {
+        s.Overflowed = 1;
+    }
+}
+
+void LirvRecordErr(
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+    u32 errKind,
+    u32 fnId,
+    u32 blockId,
+    u32 instId,
+    u32 line,
+    str message,
+) {
+    if (st.TryGetAt(0, out var s)) {
+        if (s.ErrorCount == 0) {
+            s.FirstErrKind = errKind;
+            s.FirstErrFn = fnId;
+            s.FirstErrBlock = blockId;
+            s.FirstErrInst = instId;
+        }
+        s.ErrorCount = AddU32(s.ErrorCount, 1);
+    }
+    if (pDiags.LiveCount < 256) {
+        u32 diagLine = line;
+        if (diagLine == 0) {
+            diagLine = 1;
+        }
+        TextId msgId = text.Intern(message);
+        var pid = pDiags.Spawn();
+        if (pDiags.TryGet(pid, out var pd)) {
+            pd.Line = diagLine;
+            pd.Msg = msgId;
+        }
+    }
+}
+
+void LirvFlushDiags(in LirvPendingDiags pDiags, LirvState st, Text text, Diagnostics diags) {
+    u32 i = 0;
+    while (i < pDiags.LiveCount) {
+        u32 diagLine = 1;
+        TextId msgId = 0;
+        if (pDiags.TryGetAt(i, out var pd)) {
+            diagLine = pd.Line;
+            msgId = pd.Msg;
+        }
+        u32 diagSlot = EmitDiag(
+            diags,
+            text,
+            "DK-E501",
+            "lir_verify",
+            diagLine,
+            1,
+            0,
+            0,
+            text.Get(msgId),
+            "LIR verifier invariant violated (fail-closed).",
+            "Fix LIR lowering or optimization pass so all V1-V8 invariants hold.",
+        );
+
+        if (diagSlot == u32.MaxValue) {
+            LirvMarkOverflow(st);
+        }
+        i = AddU32(i, 1);
+    }
+}
+
+bool LirvPrepareFnFlags(LirvFnFlags flags, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (flags.LiveCount < count && flags.LiveCount < 8_192) {
+        var nid = flags.Spawn();
+        if (flags.TryGet(nid, out var f)) {
+            f.V1Ok = 0;
+            f.V2Ok = 0;
+            f.V3Ok = 0;
+            f.V4Ok = 0;
+        }
+    }
+    if (flags.LiveCount < count) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (flags.TryGetAt(i, out var f)) {
+            f.V1Ok = 0;
+            f.V2Ok = 0;
+            f.V3Ok = 0;
+            f.V4Ok = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPreparePredBits(LirvPredBits bits, u32 liveCount) {
+    if (liveCount > 262_144) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 4_096) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 4_096) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareSuccBits(LirvSuccBits bits, u32 liveCount) {
+    if (liveCount > 262_144) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 4_096) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 4_096) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareOpBits(LirvOpBits bits, u32 liveCount) {
+    if (liveCount > 1_048_576) {
+        return false;
+    }
+    u32 words = LirvWordCount(liveCount);
+    if (words > 16_384) {
+        return false;
+    }
+    while (bits.LiveCount < words && bits.LiveCount < 16_384) {
+        var nid = bits.Spawn();
+        if (bits.TryGet(nid, out var b)) {
+            b.Bits = 0;
+        }
+    }
+    if (bits.LiveCount < words) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < words) {
+        if (bits.TryGetAt(i, out var b)) {
+            b.Bits = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareDfsStack(LirvDfsStack stack, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (stack.LiveCount < count && stack.LiveCount < 8_192) {
+        var nid = stack.Spawn();
+        if (stack.TryGet(nid, out var e)) {
+            e.LocalBlk = 0;
+            e.NextSuccIdx = 0;
+        }
+    }
+    return stack.LiveCount >= count;
+}
+
+bool LirvPrepareBlkMeta(LirvBlkMeta blkMeta, u32 count) {
+    if (count > 8_192) {
+        return false;
+    }
+    while (blkMeta.LiveCount < count && blkMeta.LiveCount < 8_192) {
+        var nid = blkMeta.Spawn();
+        if (blkMeta.TryGet(nid, out var e)) {
+            e.Visited = 0;
+            e.RpoNum = u32.MaxValue;
+            e.RpoOrder = u32.MaxValue;
+            e.LocalIdom = u32.MaxValue;
+            e.PostOrder = u32.MaxValue;
+        }
+    }
+    if (blkMeta.LiveCount < count) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (blkMeta.TryGetAt(i, out var e)) {
+            e.Visited = 0;
+            e.RpoNum = u32.MaxValue;
+            e.RpoOrder = u32.MaxValue;
+            e.LocalIdom = u32.MaxValue;
+            e.PostOrder = u32.MaxValue;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvPrepareVRegMeta(LirvVRegMeta meta, u32 count) {
+    if (count > 65_536) {
+        return false;
+    }
+    while (meta.LiveCount < count && meta.LiveCount < 65_536) {
+        var nid = meta.Spawn();
+        if (meta.TryGet(nid, out var e)) {
+            e.DefSeen = 0;
+            e.DefBlock = u32.MaxValue;
+            e.DefKind = 0;
+            e.DefLocalIdx = u32.MaxValue;
+            e.DefOp = 0;
+            e.IsS0Handle = 0;
+            e.IsScratchMark = 0;
+            e.MarkOrigin = u32.MaxValue;
+        }
+    }
+    if (meta.LiveCount < count) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        if (meta.TryGetAt(i, out var e)) {
+            e.DefSeen = 0;
+            e.DefBlock = u32.MaxValue;
+            e.DefKind = 0;
+            e.DefLocalIdx = u32.MaxValue;
+            e.DefOp = 0;
+            e.IsS0Handle = 0;
+            e.IsScratchMark = 0;
+            e.MarkOrigin = u32.MaxValue;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvClaimPredRange(LirvPredBits bits, u32 first, u32 count) {
+    u32 i = 0;
+    while (i < count) {
+        u32 idx = AddU32(first, i);
+        u32 word = idx / 64;
+        u64 mask = LirvBit64(idx);
+        if (!bits.TryGetAt(word, out var b)) {
+            return false;
+        }
+        if ((b.Bits & mask) != 0) {
+            return false;
+        }
+        b.Bits = b.Bits | mask;
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvClaimSuccRange(LirvSuccBits bits, u32 first, u32 count) {
+    u32 i = 0;
+    while (i < count) {
+        u32 idx = AddU32(first, i);
+        u32 word = idx / 64;
+        u64 mask = LirvBit64(idx);
+        if (!bits.TryGetAt(word, out var b)) {
+            return false;
+        }
+        if ((b.Bits & mask) != 0) {
+            return false;
+        }
+        b.Bits = b.Bits | mask;
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool LirvClaimOpRange(LirvOpBits bits, u32 first, u32 count) {
+    u32 i = 0;
+    while (i < count) {
+        u32 idx = AddU32(first, i);
+        u32 word = idx / 64;
+        u64 mask = LirvBit64(idx);
+        if (!bits.TryGetAt(word, out var b)) {
+            return false;
+        }
+        if ((b.Bits & mask) != 0) {
+            return false;
+        }
+        b.Bits = b.Bits | mask;
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// ============================================================================
+// Section 2: V1 — Bounds & Non-Overlapping Partition Checks (`FirstErrKind=1`)
+// ============================================================================
+void LirvPassV1(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    in LirConsts lConsts,
+    LirvFnFlags fnFlags,
+    LirvPredBits predBits,
+    LirvSuccBits succBits,
+    LirvOpBits opBits,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fnCount = lFns.LiveCount;
+    u32 fi = 0;
+    while (fi < fnCount) {
+        if (st.TryGetAt(0, out var sc)) {
+            sc.CheckedFns = AddU32(sc.CheckedFns, 1);
+        }
+        bool fnOk = true;
+        u32 blockFirst = 0;
+        u32 blockCount = 0;
+        u32 vregFirst = 0;
+        u32 vregCount = 0;
+        u8 retTy = 0;
+        u8 fnStratum = 0;
+
+        if (!lFns.TryGetAt(fi, out var fnRec)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: failed to read function record",
+            );
+
+            fnOk = false;
+        } else {
+            blockFirst = fnRec.BlockFirst;
+            blockCount = fnRec.BlockCount;
+            vregFirst = fnRec.VRegFirst;
+            vregCount = fnRec.VRegCount;
+            retTy = fnRec.RetTy;
+            fnStratum = fnRec.Stratum;
+        }
+
+        if (fnOk && blockCount == 0) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: function has zero basic blocks",
+            );
+
+            fnOk = false;
+        }
+        if (fnOk && !LirvRangeOk(blockFirst, blockCount, lBlocks.LiveCount)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: function block slice out of bounds",
+            );
+
+            fnOk = false;
+        }
+        if (fnOk && !LirvRangeOk(vregFirst, vregCount, lVRegs.LiveCount)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: function VReg slice out of bounds",
+            );
+
+            fnOk = false;
+        }
+        if (fnOk && retTy > 8) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: function RetTy out of range (0..8)",
+            );
+
+            fnOk = false;
+        }
+        if (fnOk && fnStratum > 3) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                fi,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: function Stratum out of range (0..3)",
+            );
+
+            fnOk = false;
+        }
+
+        if (fnOk) {
+            u32 vi = 0;
+            while (vi < vregCount) {
+                if (st.TryGetAt(0, out var sv)) {
+                    sv.CheckedVRegs = AddU32(sv.CheckedVRegs, 1);
+                }
+                u32 vid = AddU32(vregFirst, vi);
+                if (!lVRegs.TryGetAt(vid, out var vr)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: failed to read VReg record",
+                    );
+
+                    fnOk = false;
+                } else {
+                    if (vr.FnId != fi) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: VReg FnId mismatch or overlapping function VReg partition",
+                        );
+
+                        fnOk = false;
+                    }
+                    if (vr.Ty > 8) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: VReg Ty out of range (0..8)",
+                        );
+
+                        fnOk = false;
+                    }
+                    if (vr.DefKind > 2) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: VReg DefKind out of range (0..2)",
+                        );
+
+                        fnOk = false;
+                    }
+                }
+                vi = AddU32(vi, 1);
+            }
+
+            u32 bi = 0;
+            while (bi < blockCount) {
+                if (st.TryGetAt(0, out var sb)) {
+                    sb.CheckedBlocks = AddU32(sb.CheckedBlocks, 1);
+                }
+                u32 bid = AddU32(blockFirst, bi);
+                bool blkOk = true;
+                u32 instFirst = 0;
+                u32 instCount = 0;
+                u32 phiFirst = 0;
+                u32 phiCount = 0;
+                u32 predFirst = 0;
+                u32 predCount = 0;
+                u32 succFirst = 0;
+                u32 succCount = 0;
+
+                if (!lBlocks.TryGetAt(bid, out var blk)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: failed to read basic block record",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                } else {
+                    if (blk.FnId != fi) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: basic block FnId mismatch or overlapping function partition",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                    if (blk.LocalIdx != bi) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: basic block LocalIdx does not match block offset",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                    instFirst = blk.InstFirst;
+                    instCount = blk.InstCount;
+                    phiFirst = blk.PhiFirst;
+                    phiCount = blk.PhiCount;
+                    predFirst = blk.PredFirst;
+                    predCount = blk.PredCount;
+                    succFirst = blk.SuccFirst;
+                    succCount = blk.SuccCount;
+                }
+
+                if (blkOk && !LirvRangeOk(instFirst, instCount, lInsts.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Inst slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                }
+                if (blkOk && !LirvRangeOk(phiFirst, phiCount, lPhis.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Phi slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                }
+                if (blkOk && !LirvRangeOk(predFirst, predCount, lPreds.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Pred slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                } else if (blkOk && predCount > 0) {
+                    if (!LirvClaimPredRange(predBits, predFirst, predCount)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: overlapping LirPreds partition across blocks",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                }
+                if (blkOk && !LirvRangeOk(succFirst, succCount, lSuccs.LiveCount)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        1,
+                        fi,
+                        bid,
+                        u32.MaxValue,
+                        1,
+                        "LIR V1: block Succ slice out of bounds",
+                    );
+
+                    blkOk = false;
+                    fnOk = false;
+                } else if (blkOk && succCount > 0) {
+                    if (!LirvClaimSuccRange(succBits, succFirst, succCount)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            1,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V1: overlapping LirSuccs partition across blocks",
+                        );
+
+                        blkOk = false;
+                        fnOk = false;
+                    }
+                }
+
+                if (blkOk) {
+                    u32 phiI = 0;
+                    while (phiI < phiCount) {
+                        if (st.TryGetAt(0, out var sp)) {
+                            sp.CheckedPhis = AddU32(sp.CheckedPhis, 1);
+                        }
+                        u32 phiId = AddU32(phiFirst, phiI);
+                        if (!lPhis.TryGetAt(phiId, out var ph)) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                1,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V1: failed to read Phi record",
+                            );
+
+                            fnOk = false;
+                        } else {
+                            if (ph.BlockId != bid) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi BlockId mismatch or overlapping Phi partition",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ph.Ty > 8) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi Ty out of range (0..8)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (!LirvRangeOk(ph.ArgFirst, ph.ArgCount, lPhiArgs.LiveCount)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V1: Phi Arg slice out of bounds",
+                                );
+
+                                fnOk = false;
+                            } else {
+                                u32 ai = 0;
+                                while (ai < ph.ArgCount) {
+                                    u32 argId = AddU32(ph.ArgFirst, ai);
+                                    if (lPhiArgs.TryGetAt(argId, out var pa)) {
+                                        if (pa.PhiId != phiId) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                1,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V1: PhiArg PhiId mismatch or overlapping PhiArg partition",
+                                            );
+
+                                            fnOk = false;
+                                        }
+                                    } else {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            1,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V1: failed to read PhiArg record",
+                                        );
+
+                                        fnOk = false;
+                                    }
+                                    ai = AddU32(ai, 1);
+                                }
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        if (st.TryGetAt(0, out var si)) {
+                            si.CheckedInsts = AddU32(si.CheckedInsts, 1);
+                        }
+                        u32 iid = AddU32(instFirst, ii);
+                        if (!lInsts.TryGetAt(iid, out var ins)) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                1,
+                                fi,
+                                bid,
+                                iid,
+                                1,
+                                "LIR V1: failed to read instruction record",
+                            );
+
+                            fnOk = false;
+                        } else {
+                            if (ins.BlockId != bid) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction BlockId mismatch or overlapping Inst partition",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ins.Op < 1 || ins.Op > 69) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Op out of valid range (1..69)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (ins.Ty > 8) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Ty out of range (0..8)",
+                                );
+
+                                fnOk = false;
+                            }
+                            if (!LirvRangeOk(ins.OpFirst, ins.OpCount, lOps.LiveCount)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    1,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V1: instruction Op slice out of bounds",
+                                );
+
+                                fnOk = false;
+                            } else if (ins.OpCount > 0) {
+                                if (!LirvClaimOpRange(opBits, ins.OpFirst, ins.OpCount)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        1,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V1: overlapping LirOps partition across instructions",
+                                    );
+
+                                    fnOk = false;
+                                } else {
+                                    u32 oi = 0;
+                                    while (oi < ins.OpCount) {
+                                        if (lOps.TryGetAt(
+                                            AddU32(ins.OpFirst, oi),
+                                            out var opItem,
+                                        )) {
+                                            if (opItem.Kind > 2) {
+                                                LirvRecordErr(
+                                                    st,
+                                                    pDiags,
+                                                    text,
+                                                    1,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V1: LirOps Kind out of range (0..2)",
+                                                );
+
+                                                fnOk = false;
+                                            }
+                                        }
+                                        oi = AddU32(oi, 1);
+                                    }
+                                }
+                            }
+                            if (ins.Op >= 1 && ins.Op <= 4) {
+                                if (ins.SrcA >= lConsts.LiveCount) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        1,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V1: constant instruction SrcA out of LirConsts bounds",
+                                    );
+
+                                    fnOk = false;
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+        }
+
+        if (fnOk) {
+            if (fnFlags.TryGetAt(fi, out var ff)) {
+                ff.V1Ok = 1;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 3: V2 — Block Terminators (`FirstErrKind=2`)
+// ============================================================================
+void LirvPassV2(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    LirvFnFlags fnFlags,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (v1Ok == 1) {
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                bool fnV2Ok = true;
+                u32 bi = 0;
+                while (bi < fnRec.BlockCount) {
+                    u32 bid = AddU32(fnRec.BlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        if (blk.InstCount == 0) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                2,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V2: basic block has zero instructions (missing terminator)",
+                            );
+
+                            fnV2Ok = false;
+                        } else {
+                            u32 lastIdx = SubU32(blk.InstCount, 1);
+                            u32 ii = 0;
+                            while (ii < blk.InstCount) {
+                                u32 iid = AddU32(blk.InstFirst, ii);
+                                if (lInsts.TryGetAt(iid, out var ins)) {
+                                    bool isTerm = LirOpIsTerminator(ins.Op);
+                                    if (ii < lastIdx && isTerm) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            2,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V2: mid-block terminator instruction forbidden",
+                                        );
+
+                                        fnV2Ok = false;
+                                    } else if (ii == lastIdx && !isTerm) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            2,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V2: basic block does not end with a terminator",
+                                        );
+
+                                        fnV2Ok = false;
+                                    }
+                                }
+                                ii = AddU32(ii, 1);
+                            }
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+                if (fnV2Ok) {
+                    if (fnFlags.TryGetAt(fi, out var ff2)) {
+                        ff2.V2Ok = 1;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 4: V3 — CFG Edge Symmetry & Target Validity (`FirstErrKind=3`)
+// ============================================================================
+u32 LirvCountSucc(in LirBlocks lBlocks, in LirSuccs lSuccs, u32 srcBid, u32 dstBid) {
+    u32 cnt = 0;
+    if (lBlocks.TryGetAt(srcBid, out var blk)) {
+        u32 si = 0;
+        while (si < blk.SuccCount) {
+            if (lSuccs.TryGetAt(AddU32(blk.SuccFirst, si), out var su)) {
+                if (su.BlockId == dstBid) {
+                    cnt = AddU32(cnt, 1);
+                }
+            }
+            si = AddU32(si, 1);
+        }
+    }
+    return cnt;
+}
+
+u32 LirvCountPred(in LirBlocks lBlocks, in LirPreds lPreds, u32 dstBid, u32 srcBid) {
+    u32 cnt = 0;
+    if (lBlocks.TryGetAt(dstBid, out var blk)) {
+        u32 pi = 0;
+        while (pi < blk.PredCount) {
+            if (lPreds.TryGetAt(AddU32(blk.PredFirst, pi), out var pr)) {
+                if (pr.BlockId == srcBid) {
+                    cnt = AddU32(cnt, 1);
+                }
+            }
+            pi = AddU32(pi, 1);
+        }
+    }
+    return cnt;
+}
+
+bool LirvHasSucc(in LirSuccs lSuccs, u32 succFirst, u32 succCount, u32 targetBid) {
+    u32 si = 0;
+    while (si < succCount) {
+        if (lSuccs.TryGetAt(AddU32(succFirst, si), out var su)) {
+            if (su.BlockId == targetBid) {
+                return true;
+            }
+        }
+        si = AddU32(si, 1);
+    }
+    return false;
+}
+
+bool LirvSwitchHasTarget(in LirOps lOps, u32 defaultBid, u32 opFirst, u32 opCount, u32 targetBid) {
+    if (defaultBid == targetBid) {
+        return true;
+    }
+    u32 oi = 0;
+    while (oi < opCount) {
+        if (lOps.TryGetAt(AddU32(opFirst, oi), out var opItem)) {
+            if (opItem.Kind == 1 && opItem.VRegOrVal == targetBid) {
+                return true;
+            }
+            if (opItem.Kind == 2 && opItem.AuxBlockOrTag == targetBid) {
+                return true;
+            }
+        }
+        oi = AddU32(oi, 1);
+    }
+    return false;
+}
+
+bool LirvVerifyTermTargets(
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirSuccs lSuccs,
+    u32 fi,
+    u32 bid,
+    u32 fnBlockFirst,
+    u32 fnBlockEnd,
+    u32 termIid,
+    u32 succFirst,
+    u32 succCount,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    if (!lInsts.TryGetAt(termIid, out var ins)) {
+        return false;
+    }
+    bool okFlag = true;
+    if (ins.Op == LirOpBr) {
+        if (!LirvBlockInFn(ins.SrcA, fnBlockFirst, fnBlockEnd)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Br target block outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (succCount != 1) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Br block must have exactly 1 successor",
+            );
+
+            okFlag = false;
+        } else if (lSuccs.TryGetAt(succFirst, out var s0)) {
+            if (s0.BlockId != ins.SrcA) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: Br successor does not match SrcA target",
+                );
+
+                okFlag = false;
+            }
+        }
+    } else if (ins.Op == LirOpCondBr) {
+        u32 tBlk = ins.SrcB;
+        u32 fBlk = ins.Extra;
+        if (
+            !LirvBlockInFn(tBlk, fnBlockFirst, fnBlockEnd)
+            || !LirvBlockInFn(fBlk, fnBlockFirst, fnBlockEnd)
+        ) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: CondBr target block outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (tBlk == fBlk) {
+            if (succCount == 1) {
+                if (lSuccs.TryGetAt(succFirst, out var s0)) {
+                    if (s0.BlockId != tBlk) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: CondBr successor does not match target block",
+                        );
+
+                        okFlag = false;
+                    }
+                }
+            } else if (succCount == 2) {
+                u32 b0 = u32.MaxValue;
+                u32 b1 = u32.MaxValue;
+                if (lSuccs.TryGetAt(succFirst, out var sa)) {
+                    b0 = sa.BlockId;
+                }
+                if (lSuccs.TryGetAt(AddU32(succFirst, 1), out var sb)) {
+                    b1 = sb.BlockId;
+                }
+                if (b0 != tBlk || b1 != tBlk) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        3,
+                        fi,
+                        bid,
+                        termIid,
+                        ins.Line,
+                        "LIR V3: CondBr successors do not match {SrcB, Extra}",
+                    );
+
+                    okFlag = false;
+                }
+            } else {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: CondBr successor count invalid",
+                );
+
+                okFlag = false;
+            }
+        } else if (succCount != 2) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: CondBr with distinct targets must have exactly 2 successors",
+            );
+
+            okFlag = false;
+        } else {
+            u32 b0 = u32.MaxValue;
+            u32 b1 = u32.MaxValue;
+            if (lSuccs.TryGetAt(succFirst, out var sa)) {
+                b0 = sa.BlockId;
+            }
+            if (lSuccs.TryGetAt(AddU32(succFirst, 1), out var sb)) {
+                b1 = sb.BlockId;
+            }
+            bool matchDirect = (b0 == tBlk && b1 == fBlk);
+            bool matchSwapped = (b0 == fBlk && b1 == tBlk);
+            if (!matchDirect && !matchSwapped) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    3,
+                    fi,
+                    bid,
+                    termIid,
+                    ins.Line,
+                    "LIR V3: CondBr successors do not match {SrcB, Extra}",
+                );
+
+                okFlag = false;
+            }
+        }
+    } else if (ins.Op == LirOpSwitch) {
+        u32 defBlk = ins.SrcB;
+        if (!LirvBlockInFn(defBlk, fnBlockFirst, fnBlockEnd)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Switch default block SrcB outside enclosing function",
+            );
+
+            okFlag = false;
+        } else if (!LirvHasSucc(lSuccs, succFirst, succCount, defBlk)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Switch default target missing from block successors",
+            );
+
+            okFlag = false;
+        }
+
+        u32 oi = 0;
+        while (oi < ins.OpCount) {
+            if (lOps.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                if (opItem.Kind == 1 || opItem.Kind == 2) {
+                    u32 caseBlk = opItem.VRegOrVal;
+                    if (opItem.Kind == 2) {
+                        caseBlk = opItem.AuxBlockOrTag;
+                    }
+                    if (!LirvBlockInFn(caseBlk, fnBlockFirst, fnBlockEnd)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: Switch case target block outside enclosing function",
+                        );
+
+                        okFlag = false;
+                    } else if (!LirvHasSucc(lSuccs, succFirst, succCount, caseBlk)) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            3,
+                            fi,
+                            bid,
+                            termIid,
+                            ins.Line,
+                            "LIR V3: Switch case target missing from block successors",
+                        );
+
+                        okFlag = false;
+                    }
+                }
+            }
+            oi = AddU32(oi, 1);
+        }
+
+        if (succCount > AddU32(ins.OpCount, 1)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Switch has more successors than targets",
+            );
+
+            okFlag = false;
+        }
+
+        u32 si = 0;
+        while (si < succCount) {
+            if (lSuccs.TryGetAt(AddU32(succFirst, si), out var su)) {
+                if (!LirvSwitchHasTarget(lOps, defBlk, ins.OpFirst, ins.OpCount, su.BlockId)) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        3,
+                        fi,
+                        bid,
+                        termIid,
+                        ins.Line,
+                        "LIR V3: Switch successor does not match any case or default target",
+                    );
+
+                    okFlag = false;
+                }
+            }
+            si = AddU32(si, 1);
+        }
+    } else if (ins.Op == LirOpRet || ins.Op == LirOpTrap) {
+        if (succCount != 0) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                3,
+                fi,
+                bid,
+                termIid,
+                ins.Line,
+                "LIR V3: Ret/Trap block must have zero successors",
+            );
+
+            okFlag = false;
+        }
+    }
+    return okFlag;
+}
+
+void LirvPassV3(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    LirvFnFlags fnFlags,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (v1Ok == 1) {
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                u32 fnBlockFirst = fnRec.BlockFirst;
+                u32 fnBlockCount = fnRec.BlockCount;
+                u32 fnBlockEnd = AddU32(fnBlockFirst, fnBlockCount);
+                bool fnV3Ok = true;
+                u32 totalSuccs = 0;
+                u32 totalPreds = 0;
+
+                u32 bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        totalSuccs = AddU32(totalSuccs, blk.SuccCount);
+                        totalPreds = AddU32(totalPreds, blk.PredCount);
+
+                        u32 si = 0;
+                        while (si < blk.SuccCount) {
+                            if (lSuccs.TryGetAt(AddU32(blk.SuccFirst, si), out var su)) {
+                                if (!LirvBlockInFn(su.BlockId, fnBlockFirst, fnBlockEnd)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        3,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V3: LirSuccs entry targets block outside enclosing function",
+                                    );
+
+                                    fnV3Ok = false;
+                                }
+                            }
+                            si = AddU32(si, 1);
+                        }
+
+                        u32 pi = 0;
+                        while (pi < blk.PredCount) {
+                            if (lPreds.TryGetAt(AddU32(blk.PredFirst, pi), out var pr)) {
+                                if (!LirvBlockInFn(pr.BlockId, fnBlockFirst, fnBlockEnd)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        3,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V3: LirPreds entry references block outside enclosing function",
+                                    );
+
+                                    fnV3Ok = false;
+                                }
+                            }
+                            pi = AddU32(pi, 1);
+                        }
+
+                        if (blk.InstCount >= 1) {
+                            u32 termIid = AddU32(blk.InstFirst, SubU32(blk.InstCount, 1));
+                            if (!LirvVerifyTermTargets(
+                                lInsts,
+                                lOps,
+                                lSuccs,
+                                fi,
+                                bid,
+                                fnBlockFirst,
+                                fnBlockEnd,
+                                termIid,
+                                blk.SuccFirst,
+                                blk.SuccCount,
+                                st,
+                                pDiags,
+                                text,
+                            )) {
+                                fnV3Ok = false;
+                            }
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                if (totalSuccs != totalPreds) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        3,
+                        fi,
+                        fnBlockFirst,
+                        u32.MaxValue,
+                        1,
+                        "LIR V3: total LirPreds count does not equal total LirSuccs count",
+                    );
+
+                    fnV3Ok = false;
+                }
+
+                bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 uBid = AddU32(fnBlockFirst, bi);
+                    u32 uSuccFirst = 0;
+                    u32 uSuccCount = 0;
+                    u32 uPredFirst = 0;
+                    u32 uPredCount = 0;
+                    if (lBlocks.TryGetAt(uBid, out var uBlk)) {
+                        uSuccFirst = uBlk.SuccFirst;
+                        uSuccCount = uBlk.SuccCount;
+                        uPredFirst = uBlk.PredFirst;
+                        uPredCount = uBlk.PredCount;
+                    }
+
+                    u32 si = 0;
+                    while (si < uSuccCount) {
+                        u32 vBid = u32.MaxValue;
+                        if (lSuccs.TryGetAt(AddU32(uSuccFirst, si), out var su)) {
+                            vBid = su.BlockId;
+                        }
+                        if (LirvBlockInFn(vBid, fnBlockFirst, fnBlockEnd)) {
+                            u32 sMult = LirvCountSucc(lBlocks, lSuccs, uBid, vBid);
+                            u32 pMult = LirvCountPred(lBlocks, lPreds, vBid, uBid);
+                            if (sMult != pMult) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    3,
+                                    fi,
+                                    uBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V3: CFG asymmetry — Succ edge missing matching Pred transpose",
+                                );
+
+                                fnV3Ok = false;
+                            }
+                        }
+                        si = AddU32(si, 1);
+                    }
+
+                    u32 pi = 0;
+                    while (pi < uPredCount) {
+                        u32 pBid = u32.MaxValue;
+                        if (lPreds.TryGetAt(AddU32(uPredFirst, pi), out var pr)) {
+                            pBid = pr.BlockId;
+                        }
+                        if (LirvBlockInFn(pBid, fnBlockFirst, fnBlockEnd)) {
+                            u32 pMult = LirvCountPred(lBlocks, lPreds, uBid, pBid);
+                            u32 sMult = LirvCountSucc(lBlocks, lSuccs, pBid, uBid);
+                            if (pMult != sMult) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    3,
+                                    fi,
+                                    uBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V3: CFG asymmetry — Pred edge missing matching Succ transpose",
+                                );
+
+                                fnV3Ok = false;
+                            }
+                        }
+                        pi = AddU32(pi, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                if (fnV3Ok) {
+                    if (fnFlags.TryGetAt(fi, out var ff3)) {
+                        ff3.V3Ok = 1;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 5: V4 — Cooper-Harvey-Kennedy Dominators (`FirstErrKind=4`)
+// ============================================================================
+u32 LirvGetRpoNum(in LirvBlkMeta blkMeta, u32 localIdx) {
+    if (blkMeta.TryGetAt(localIdx, out var m)) {
+        return m.RpoNum;
+    }
+    return u32.MaxValue;
+}
+
+u32 LirvGetLocalIdom(in LirvBlkMeta blkMeta, u32 localIdx) {
+    if (blkMeta.TryGetAt(localIdx, out var m)) {
+        return m.LocalIdom;
+    }
+    return u32.MaxValue;
+}
+
+u32 LirvChkIntersect(in LirvBlkMeta blkMeta, u32 b1, u32 b2, u32 limit) {
+    u32 finger1 = b1;
+    u32 finger2 = b2;
+    u32 maxSteps = AddU32(limit, limit);
+    u32 steps = 0;
+    while (finger1 != finger2) {
+        if (steps >= maxSteps) {
+            return u32.MaxValue;
+        }
+        steps = AddU32(steps, 1);
+        u32 r1 = LirvGetRpoNum(blkMeta, finger1);
+        u32 r2 = LirvGetRpoNum(blkMeta, finger2);
+        if (r1 == u32.MaxValue || r2 == u32.MaxValue) {
+            return u32.MaxValue;
+        }
+        if (r1 > r2) {
+            u32 next1 = LirvGetLocalIdom(blkMeta, finger1);
+            if (next1 == u32.MaxValue || next1 == finger1) {
+                return u32.MaxValue;
+            }
+            finger1 = next1;
+        } else if (r2 > r1) {
+            u32 next2 = LirvGetLocalIdom(blkMeta, finger2);
+            if (next2 == u32.MaxValue || next2 == finger2) {
+                return u32.MaxValue;
+            }
+            finger2 = next2;
+        } else {
+            return u32.MaxValue;
+        }
+    }
+    return finger1;
+}
+
+bool LirvDominates(in LirBlocks lBlocks, u32 blockFirst, u32 domLocal, u32 targetLocal) {
+    if (domLocal == targetLocal) {
+        if (targetLocal == 0) {
+            return true;
+        }
+        u32 selfBid = AddU32(blockFirst, targetLocal);
+        if (lBlocks.TryGetAt(selfBid, out var selfBlk)) {
+            return selfBlk.IdomBlock != u32.MaxValue;
+        }
+        return false;
+    }
+    u32 cur = targetLocal;
+    u32 steps = 0;
+    while (steps < 8_192) {
+        u32 curBid = AddU32(blockFirst, cur);
+        if (!lBlocks.TryGetAt(curBid, out var curBlk)) {
+            return false;
+        }
+        u32 idomBid = curBlk.IdomBlock;
+        if (idomBid == u32.MaxValue) {
+            return false;
+        }
+        if (idomBid < blockFirst) {
+            return false;
+        }
+        u32 nextLocal = SubU32(idomBid, blockFirst);
+        if (nextLocal == cur) {
+            return false;
+        }
+        if (nextLocal == domLocal) {
+            return true;
+        }
+        cur = nextLocal;
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool LirvIsBlockReachable(in LirBlocks lBlocks, u32 fnBlockFirst, u32 localIdx) {
+    if (localIdx == 0) {
+        return true;
+    }
+    u32 bid = AddU32(fnBlockFirst, localIdx);
+    if (lBlocks.TryGetAt(bid, out var blk)) {
+        return blk.IdomBlock != u32.MaxValue;
+    }
+    return false;
+}
+
+void LirvPassV4(
+    in LirFns lFns,
+    LirBlocks lBlocks,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    LirvFnFlags fnFlags,
+    LirvDfsStack dfsStack,
+    LirvBlkMeta blkMeta,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        u8 v3Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+            v3Ok = ff.V3Ok;
+        }
+        if (v1Ok == 1 && v3Ok == 1) {
+            u32 fnBlockFirst = 0;
+            u32 fnBlockCount = 0;
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                fnBlockFirst = fnRec.BlockFirst;
+                fnBlockCount = fnRec.BlockCount;
+            }
+            bool domOk = true;
+            if (fnBlockCount > 8_192) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    4,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V4: function BlockCount exceeds 8192 dominator slab limit",
+                );
+
+                domOk = false;
+            } else if (
+                !LirvPrepareBlkMeta(blkMeta, fnBlockCount)
+                || !LirvPrepareDfsStack(dfsStack, fnBlockCount)
+            ) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    4,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V4: failed to prepare bounded dominator scratch slabs",
+                );
+
+                domOk = false;
+            }
+
+            if (domOk) {
+                u32 fnBlockEnd = AddU32(fnBlockFirst, fnBlockCount);
+
+                // 4a: Iterative DFS from entry LocalIdx == 0 to compute post-order
+                if (blkMeta.TryGetAt(0, out var m0)) {
+                    m0.Visited = 1;
+                }
+                if (dfsStack.TryGetAt(0, out var s0)) {
+                    s0.LocalBlk = 0;
+                    s0.NextSuccIdx = 0;
+                }
+                u32 stackTop = 1;
+                u32 postCount = 0;
+                u32 maxDfsSteps = AddU32(
+                    AddU32(lSuccs.LiveCount, fnBlockCount),
+                    AddU32(fnBlockCount, 8),
+                );
+
+                u32 dfsSteps = 0;
+
+                while (stackTop > 0 && domOk) {
+                    if (dfsSteps >= maxDfsSteps) {
+                        LirvMarkOverflow(st);
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: iterative DFS step budget exceeded",
+                        );
+
+                        domOk = false;
+                    } else {
+                        dfsSteps = AddU32(dfsSteps, 1);
+                        u32 topIdx = SubU32(stackTop, 1);
+                        u32 curLocal = 0;
+                        u32 nextSi = 0;
+                        if (dfsStack.TryGetAt(topIdx, out var topEntry)) {
+                            curLocal = topEntry.LocalBlk;
+                            nextSi = topEntry.NextSuccIdx;
+                        }
+                        u32 curBid = AddU32(fnBlockFirst, curLocal);
+                        u32 succFirst = 0;
+                        u32 succCount = 0;
+                        if (lBlocks.TryGetAt(curBid, out var curBlk)) {
+                            succFirst = curBlk.SuccFirst;
+                            succCount = curBlk.SuccCount;
+                        }
+
+                        if (nextSi < succCount) {
+                            if (dfsStack.TryGetAt(topIdx, out var topUpd)) {
+                                topUpd.NextSuccIdx = AddU32(nextSi, 1);
+                            }
+                            u32 succBid = u32.MaxValue;
+                            if (lSuccs.TryGetAt(AddU32(succFirst, nextSi), out var su)) {
+                                succBid = su.BlockId;
+                            }
+                            if (!LirvBlockInFn(succBid, fnBlockFirst, fnBlockEnd)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    4,
+                                    fi,
+                                    curBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V4: successor target outside function during DFS",
+                                );
+
+                                domOk = false;
+                            } else {
+                                u32 succLocal = SubU32(succBid, fnBlockFirst);
+                                u32 wasVisited = 1;
+                                if (blkMeta.TryGetAt(succLocal, out var sm)) {
+                                    wasVisited = sm.Visited;
+                                    if (wasVisited == 0) {
+                                        sm.Visited = 1;
+                                    }
+                                }
+                                if (wasVisited == 0) {
+                                    if (stackTop >= fnBlockCount) {
+                                        LirvMarkOverflow(st);
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            4,
+                                            fi,
+                                            curBid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V4: DFS stack overflow",
+                                        );
+
+                                        domOk = false;
+                                    } else {
+                                        if (dfsStack.TryGetAt(stackTop, out var pushEntry)) {
+                                            pushEntry.LocalBlk = succLocal;
+                                            pushEntry.NextSuccIdx = 0;
+                                        }
+                                        stackTop = AddU32(stackTop, 1);
+                                    }
+                                }
+                            }
+                        } else {
+                            stackTop = topIdx;
+                            if (postCount >= fnBlockCount) {
+                                LirvMarkOverflow(st);
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    4,
+                                    fi,
+                                    curBid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V4: post-order buffer overflow",
+                                );
+
+                                domOk = false;
+                            } else {
+                                if (blkMeta.TryGetAt(postCount, out var pm)) {
+                                    pm.PostOrder = curLocal;
+                                }
+                                postCount = AddU32(postCount, 1);
+                            }
+                        }
+                    }
+                }
+
+                if (domOk && postCount == 0) {
+                    domOk = false;
+                }
+
+                // 4b: Reverse post-order numbering
+                u32 r = 0;
+                while (r < postCount && domOk) {
+                    u32 postIdx = SubU32(SubU32(postCount, 1), r);
+                    u32 blkLocal = u32.MaxValue;
+                    if (blkMeta.TryGetAt(postIdx, out var pm)) {
+                        blkLocal = pm.PostOrder;
+                    }
+                    if (blkLocal >= fnBlockCount) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: corrupted RPO entry",
+                        );
+
+                        domOk = false;
+                    } else {
+                        if (blkMeta.TryGetAt(r, out var rm)) {
+                            rm.RpoOrder = blkLocal;
+                        }
+                        if (blkMeta.TryGetAt(blkLocal, out var bm)) {
+                            bm.RpoNum = r;
+                        }
+                    }
+                    r = AddU32(r, 1);
+                }
+
+                // 4c: Cooper-Harvey-Kennedy iterative dominator fixed-point
+                if (domOk) {
+                    if (blkMeta.TryGetAt(0, out var entryMeta)) {
+                        entryMeta.LocalIdom = 0;
+                    }
+                    u32 maxIter = AddU32(postCount, 8);
+                    u32 iter = 0;
+                    bool changed = true;
+
+                    while (changed && iter < maxIter && domOk) {
+                        changed = false;
+                        iter = AddU32(iter, 1);
+                        u32 rIdx = 1;
+                        while (rIdx < postCount && domOk) {
+                            u32 curLocal = u32.MaxValue;
+                            if (blkMeta.TryGetAt(rIdx, out var rm)) {
+                                curLocal = rm.RpoOrder;
+                            }
+                            if (curLocal < fnBlockCount) {
+                                u32 curBid = AddU32(fnBlockFirst, curLocal);
+                                u32 predFirst = 0;
+                                u32 predCount = 0;
+                                if (lBlocks.TryGetAt(curBid, out var curBlk)) {
+                                    predFirst = curBlk.PredFirst;
+                                    predCount = curBlk.PredCount;
+                                }
+                                u32 newIdom = u32.MaxValue;
+                                u32 pi = 0;
+                                while (pi < predCount && domOk) {
+                                    u32 predBid = u32.MaxValue;
+                                    if (lPreds.TryGetAt(AddU32(predFirst, pi), out var pr)) {
+                                        predBid = pr.BlockId;
+                                    }
+                                    if (LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)) {
+                                        u32 predLocal = SubU32(predBid, fnBlockFirst);
+                                        u32 predIdom = LirvGetLocalIdom(blkMeta, predLocal);
+                                        if (predIdom != u32.MaxValue) {
+                                            if (newIdom == u32.MaxValue) {
+                                                newIdom = predLocal;
+                                            } else {
+                                                u32 joined = LirvChkIntersect(
+                                                    blkMeta,
+                                                    predLocal,
+                                                    newIdom,
+                                                    postCount,
+                                                );
+
+                                                if (joined == u32.MaxValue) {
+                                                    LirvRecordErr(
+                                                        st,
+                                                        pDiags,
+                                                        text,
+                                                        4,
+                                                        fi,
+                                                        curBid,
+                                                        u32.MaxValue,
+                                                        1,
+                                                        "LIR V4: Cooper-Harvey-Kennedy intersect failed to converge",
+                                                    );
+
+                                                    domOk = false;
+                                                } else {
+                                                    newIdom = joined;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    pi = AddU32(pi, 1);
+                                }
+
+                                if (domOk && newIdom != u32.MaxValue) {
+                                    u32 oldIdom = LirvGetLocalIdom(blkMeta, curLocal);
+                                    if (oldIdom != newIdom) {
+                                        if (blkMeta.TryGetAt(curLocal, out var cm)) {
+                                            cm.LocalIdom = newIdom;
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            rIdx = AddU32(rIdx, 1);
+                        }
+                    }
+
+                    if (domOk && changed) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: Cooper-Harvey-Kennedy dominator fixed-point did not converge",
+                        );
+
+                        domOk = false;
+                    }
+                }
+
+                // 4d: Write computed global IdomBlock to LirBlocks
+                // Entry (LocalIdx == 0) and unreachable blocks receive u32.MaxValue (`idom=none`).
+                u32 bi = 0;
+                while (bi < fnBlockCount && domOk) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 rpo = LirvGetRpoNum(blkMeta, bi);
+                    u32 idomLocal = LirvGetLocalIdom(blkMeta, bi);
+                    if (bi == 0 || rpo == u32.MaxValue) {
+                        if (lBlocks.TryGetAt(bid, out var blk)) {
+                            blk.IdomBlock = u32.MaxValue;
+                        }
+                    } else if (idomLocal >= fnBlockCount) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            4,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V4: reachable non-entry block missing immediate dominator",
+                        );
+
+                        domOk = false;
+                    } else if (lBlocks.TryGetAt(bid, out var blk2)) {
+                        blk2.IdomBlock = AddU32(fnBlockFirst, idomLocal);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                if (domOk) {
+                    if (fnFlags.TryGetAt(fi, out var ff4)) {
+                        ff4.V4Ok = 1;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 6: V5 — SSA Single-Def, Dominance & Phi Completeness (`FirstErrKind=5`)
+// ============================================================================
+void LirvCheckUseVReg(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirVRegs lVRegs,
+    in LirvVRegMeta vregMeta,
+    u32 fi,
+    u32 useBid,
+    u32 useLocal,
+    u32 useIid,
+    u32 instLocalIdx,
+    u32 line,
+    u32 useVReg,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fnBlockFirst = 0;
+    u32 fnBlockEnd = 0;
+    u32 fnVRegFirst = 0;
+    u32 fnVRegEnd = 0;
+    if (lFns.TryGetAt(fi, out var fnRec)) {
+        fnBlockFirst = fnRec.BlockFirst;
+        fnBlockEnd = AddU32(fnRec.BlockFirst, fnRec.BlockCount);
+        fnVRegFirst = fnRec.VRegFirst;
+        fnVRegEnd = AddU32(fnRec.VRegFirst, fnRec.VRegCount);
+    }
+
+    if (useVReg == u32.MaxValue || !LirvVRegInFn(useVReg, fnVRegFirst, fnVRegEnd)) {
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            5,
+            fi,
+            useBid,
+            useIid,
+            line,
+            "LIR V5: operand VReg outside enclosing function VReg range",
+        );
+
+        return;
+    }
+    if (lVRegs.TryGetAt(useVReg, out var vr)) {
+        if (vr.FnId != fi) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                5,
+                fi,
+                useBid,
+                useIid,
+                line,
+                "LIR V5: operand VReg belongs to another function",
+            );
+
+            return;
+        }
+    }
+    u32 localV = SubU32(useVReg, fnVRegFirst);
+    u32 defSeen = 0;
+    u32 defBlock = u32.MaxValue;
+    u8 defKind = 0;
+    u32 defLocalIdx = u32.MaxValue;
+    u8 defOp = 0;
+    if (vregMeta.TryGetAt(localV, out var vm)) {
+        defSeen = vm.DefSeen;
+        defBlock = vm.DefBlock;
+        defKind = vm.DefKind;
+        defLocalIdx = vm.DefLocalIdx;
+        defOp = vm.DefOp;
+    }
+    if (defSeen != 1) {
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            5,
+            fi,
+            useBid,
+            useIid,
+            line,
+            "LIR V5: use of undefined or multiply-defined VReg",
+        );
+
+        return;
+    }
+    if (LirvIsBlockReachable(lBlocks, fnBlockFirst, useLocal)) {
+        if (defBlock == useBid) {
+            bool isImplicitParam = (defKind == LirDefParam) && (defOp == 0);
+            bool sameBlkOk = (defKind == LirDefPhi) || isImplicitParam || (defLocalIdx < instLocalIdx);
+            if (!sameBlkOk) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    5,
+                    fi,
+                    useBid,
+                    useIid,
+                    line,
+                    "LIR V5: SSA violation — VReg used before or at its definition in block",
+                );
+            }
+        } else if (!LirvBlockInFn(defBlock, fnBlockFirst, fnBlockEnd)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                5,
+                fi,
+                useBid,
+                useIid,
+                line,
+                "LIR V5: VReg DefBlock outside enclosing function",
+            );
+        } else {
+            u32 defLocal = SubU32(defBlock, fnBlockFirst);
+            if (
+                !LirvIsBlockReachable(lBlocks, fnBlockFirst, defLocal)
+                || !LirvDominates(lBlocks, fnBlockFirst, defLocal, useLocal)
+            ) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    5,
+                    fi,
+                    useBid,
+                    useIid,
+                    line,
+                    "LIR V5: SSA dominance violation — definition does not dominate use",
+                );
+            }
+        }
+    }
+}
+
+bool LirvOpSrcAIsVRegRequired(u8 op) {
+    if (op == LirOpCopy) {
+        return true;
+    }
+    if (op >= 7 && op <= 51) {
+        return true;
+    }
+    if (op == LirOpLoad || op == LirOpStore || op == LirOpStoreNt || op == LirOpDpsWrite) {
+        return true;
+    }
+    if (op == LirOpScratchRewind || op == LirOpCondBr || op == LirOpSwitch || op == LirOpCallReg) {
+        return true;
+    }
+    return false;
+}
+
+bool LirvOpSrcAIsVRegOptional(u8 op) {
+    return op == LirOpScratchMark;
+}
+
+bool LirvOpSrcBIsVRegRequired(u8 op) {
+    if (op >= 7 && op <= 24) {
+        return true;
+    }
+    if (op >= 26 && op <= 28) {
+        return true;
+    }
+    if (op >= 31 && op <= 34) {
+        return true;
+    }
+    if (op >= 41 && op <= 51) {
+        return true;
+    }
+    if (
+        op == LirOpStore
+        || op == LirOpStoreNt
+        || op == LirOpLoadCol
+        || op == LirOpStoreCol
+        || op == LirOpStoreColNt
+        || op == LirOpDpsWrite
+    ) {
+        return true;
+    }
+    return false;
+}
+
+bool LirvOpSrcBIsVRegOptional(u8 op) {
+    if (op == LirOpNot || op == LirOpNeg || op == LirOpBExtr || op == LirOpFNeg) {
+        return true;
+    }
+    if (op >= 36 && op <= 40) {
+        return true;
+    }
+    if (op == LirOpLoad) {
+        return true;
+    }
+    if (op == LirOpCall || op == LirOpCallReg) {
+        return true;
+    }
+    return false;
+}
+
+u32 LirvCountPhiArgPred(in LirPhiArgs lPhiArgs, u32 argFirst, u32 argCount, u32 predBid) {
+    u32 cnt = 0;
+    u32 ai = 0;
+    while (ai < argCount) {
+        if (lPhiArgs.TryGetAt(AddU32(argFirst, ai), out var pa)) {
+            if (pa.PredBlockId == predBid) {
+                cnt = AddU32(cnt, 1);
+            }
+        }
+        ai = AddU32(ai, 1);
+    }
+    return cnt;
+}
+
+void LirvPassV5(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirPreds lPreds,
+    in LirvFnFlags fnFlags,
+    LirvVRegMeta vregMeta,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        u8 v4Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+            v4Ok = ff.V4Ok;
+        }
+        if (v1Ok == 1 && v4Ok == 1) {
+            u32 fnBlockFirst = 0;
+            u32 fnBlockCount = 0;
+            u32 fnVRegFirst = 0;
+            u32 fnVRegCount = 0;
+            u8 fnRetTy = 0;
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                fnBlockFirst = fnRec.BlockFirst;
+                fnBlockCount = fnRec.BlockCount;
+                fnVRegFirst = fnRec.VRegFirst;
+                fnVRegCount = fnRec.VRegCount;
+                fnRetTy = fnRec.RetTy;
+            }
+            bool prepOk = true;
+            if (fnVRegCount > 65_536) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    5,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V5: function VRegCount exceeds 65536 SSA verifier slab limit",
+                );
+
+                prepOk = false;
+            } else if (!LirvPrepareVRegMeta(vregMeta, fnVRegCount)) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    5,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V5: failed to prepare bounded VReg verifier slab",
+                );
+
+                prepOk = false;
+            }
+
+            if (prepOk) {
+                u32 fnBlockEnd = AddU32(fnBlockFirst, fnBlockCount);
+                u32 fnVRegEnd = AddU32(fnVRegFirst, fnVRegCount);
+
+                // 5a: Scan all Phi & Inst definitions for single-def and LirVRegs consistency
+                u32 bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 phiFirst = 0;
+                    u32 phiCount = 0;
+                    u32 instFirst = 0;
+                    u32 instCount = 0;
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        phiFirst = blk.PhiFirst;
+                        phiCount = blk.PhiCount;
+                        instFirst = blk.InstFirst;
+                        instCount = blk.InstCount;
+                    }
+
+                    if (bi == 0 && phiCount > 0) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            5,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V5: entry block (LocalIdx == 0) must not contain Phi nodes",
+                        );
+                    }
+
+                    u32 phiI = 0;
+                    while (phiI < phiCount) {
+                        u32 phiId = AddU32(phiFirst, phiI);
+                        if (lPhis.TryGetAt(phiId, out var ph)) {
+                            u32 dst = ph.DstVReg;
+                            if (dst == u32.MaxValue || !LirvVRegInFn(dst, fnVRegFirst, fnVRegEnd)) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    5,
+                                    fi,
+                                    bid,
+                                    u32.MaxValue,
+                                    1,
+                                    "LIR V5: Phi DstVReg invalid or outside enclosing function VReg range",
+                                );
+                            } else {
+                                u32 localV = SubU32(dst, fnVRegFirst);
+                                if (vregMeta.TryGetAt(localV, out var vm)) {
+                                    if (vm.DefSeen > 0) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: SSA single-def violation — VReg defined multiple times",
+                                        );
+                                    }
+
+                                    vm.DefSeen = AddU32(vm.DefSeen, 1);
+                                    vm.DefBlock = bid;
+                                    vm.DefKind = LirDefPhi;
+                                    vm.DefLocalIdx = phiI;
+                                    vm.DefOp = 0;
+                                }
+                                if (lVRegs.TryGetAt(dst, out var vr)) {
+                                    bool idxMatch = (vr.DefIdx == phiI || vr.DefIdx == phiId);
+                                    if (
+                                        vr.DefKind != LirDefPhi
+                                        || vr.DefBlock != bid
+                                        || !idxMatch
+                                    ) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: Phi DstVReg metadata mismatch in LirVRegs",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        u32 iid = AddU32(instFirst, ii);
+                        if (lInsts.TryGetAt(iid, out var ins)) {
+                            if (ins.Op == LirOpParam && bid != fnBlockFirst) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    5,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V5: LirOpParam is only permitted in function entry block",
+                                );
+                            }
+
+                            u32 dst = ins.DstVReg;
+                            if (dst != u32.MaxValue) {
+                                if (!LirOpHasResult(ins.Op)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V5: non-value instruction must not define a DstVReg",
+                                    );
+                                }
+
+                                if (!LirvVRegInFn(dst, fnVRegFirst, fnVRegEnd)) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V5: instruction DstVReg outside enclosing function VReg range",
+                                    );
+                                } else {
+                                    u32 localV = SubU32(dst, fnVRegFirst);
+                                    u8 recordedKind = LirDefInst;
+                                    if (lVRegs.TryGetAt(dst, out var vr)) {
+                                        if (ins.Op == LirOpParam) {
+                                            bool kindOk = (vr.DefKind == LirDefParam) || (vr.DefKind == LirDefInst);
+                                            bool idxOk = (vr.DefIdx == ii) || (vr.DefIdx == iid) || (vr.DefKind == LirDefParam && vr.DefIdx == ins.SrcA);
+                                            if (!kindOk || vr.DefBlock != bid || !idxOk) {
+                                                LirvRecordErr(
+                                                    st,
+                                                    pDiags,
+                                                    text,
+                                                    5,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V5: Param DstVReg metadata mismatch in LirVRegs",
+                                                );
+                                            }
+
+                                            recordedKind = vr.DefKind;
+                                        } else {
+                                            bool idxOk = (vr.DefIdx == ii || vr.DefIdx == iid);
+                                            if (
+                                                vr.DefKind != LirDefInst
+                                                || vr.DefBlock != bid
+                                                || !idxOk
+                                            ) {
+                                                LirvRecordErr(
+                                                    st,
+                                                    pDiags,
+                                                    text,
+                                                    5,
+                                                    fi,
+                                                    bid,
+                                                    iid,
+                                                    ins.Line,
+                                                    "LIR V5: instruction DstVReg metadata mismatch in LirVRegs",
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    if (vregMeta.TryGetAt(localV, out var vm)) {
+                                        if (vm.DefSeen > 0) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V5: SSA single-def violation — VReg defined multiple times",
+                                            );
+                                        }
+
+                                        vm.DefSeen = AddU32(vm.DefSeen, 1);
+                                        vm.DefBlock = bid;
+                                        vm.DefKind = recordedKind;
+                                        vm.DefLocalIdx = ii;
+                                        vm.DefOp = ins.Op;
+                                    }
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+
+                // 5b: Register implicit LirDefParam VRegs with no explicit LirOpParam inst
+                u32 vi = 0;
+                while (vi < fnVRegCount) {
+                    u32 vid = AddU32(fnVRegFirst, vi);
+                    u32 seen = 0;
+                    if (vregMeta.TryGetAt(vi, out var vm)) {
+                        seen = vm.DefSeen;
+                    }
+                    if (seen == 0) {
+                        if (lVRegs.TryGetAt(vid, out var vr)) {
+                            if (vr.DefKind == LirDefParam) {
+                                if (vr.DefBlock != fnBlockFirst && vr.DefBlock != u32.MaxValue) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        vr.DefBlock,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: parameter VReg DefBlock must be function entry block",
+                                    );
+                                } else if (vregMeta.TryGetAt(vi, out var vm2)) {
+                                    vm2.DefSeen = 1;
+                                    vm2.DefBlock = fnBlockFirst;
+                                    vm2.DefKind = LirDefParam;
+                                    vm2.DefLocalIdx = u32.MaxValue;
+                                    vm2.DefOp = 0;
+                                }
+                            }
+                        }
+                    }
+                    vi = AddU32(vi, 1);
+                }
+
+                // 5c: Verify every Phi completeness/dominance & instruction operand use
+                bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 phiFirst = 0;
+                    u32 phiCount = 0;
+                    u32 instFirst = 0;
+                    u32 instCount = 0;
+                    u32 predFirst = 0;
+                    u32 predCount = 0;
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        phiFirst = blk.PhiFirst;
+                        phiCount = blk.PhiCount;
+                        instFirst = blk.InstFirst;
+                        instCount = blk.InstCount;
+                        predFirst = blk.PredFirst;
+                        predCount = blk.PredCount;
+                    }
+                    bool blkReachable = LirvIsBlockReachable(lBlocks, fnBlockFirst, bi);
+
+                    u32 phiI = 0;
+                    while (phiI < phiCount) {
+                        u32 phiId = AddU32(phiFirst, phiI);
+                        if (lPhis.TryGetAt(phiId, out var ph)) {
+                            if (blkReachable) {
+                                if (predCount == 0) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: Phi in reachable block with zero predecessors",
+                                    );
+                                }
+
+                                if (ph.ArgCount != predCount) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        u32.MaxValue,
+                                        1,
+                                        "LIR V5: Phi ArgCount does not match block PredCount",
+                                    );
+                                }
+
+                                u32 pi = 0;
+                                while (pi < predCount) {
+                                    if (lPreds.TryGetAt(AddU32(predFirst, pi), out var pr)) {
+                                        u32 predMult = LirvCountPred(
+                                            lBlocks,
+                                            lPreds,
+                                            bid,
+                                            pr.BlockId,
+                                        );
+
+                                        u32 argMult = LirvCountPhiArgPred(
+                                            lPhiArgs,
+                                            ph.ArgFirst,
+                                            ph.ArgCount,
+                                            pr.BlockId,
+                                        );
+
+                                        if (argMult != predMult) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: Phi missing or duplicate predecessor entry",
+                                            );
+                                        }
+                                    }
+
+                                    pi = AddU32(pi, 1);
+                                }
+                            }
+
+                            u32 ai = 0;
+                            while (ai < ph.ArgCount) {
+                                if (lPhiArgs.TryGetAt(AddU32(ph.ArgFirst, ai), out var pa)) {
+                                    u32 predBid = pa.PredBlockId;
+                                    u32 valV = pa.ValVReg;
+                                    if (!LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: PhiArg PredBlockId outside enclosing function",
+                                        );
+                                    } else if (blkReachable) {
+                                        if (LirvCountPred(lBlocks, lPreds, bid, predBid) == 0) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: PhiArg PredBlockId is not a predecessor of Phi block",
+                                            );
+                                        }
+                                    }
+
+                                    if (
+                                        valV == u32.MaxValue
+                                        || !LirvVRegInFn(valV, fnVRegFirst, fnVRegEnd)
+                                    ) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            u32.MaxValue,
+                                            1,
+                                            "LIR V5: PhiArg ValVReg outside enclosing function VReg range",
+                                        );
+                                    } else {
+                                        u32 localVal = SubU32(valV, fnVRegFirst);
+                                        u32 valDefSeen = 0;
+                                        u32 valDefBlock = u32.MaxValue;
+                                        if (vregMeta.TryGetAt(localVal, out var vm)) {
+                                            valDefSeen = vm.DefSeen;
+                                            valDefBlock = vm.DefBlock;
+                                        }
+                                        if (valDefSeen != 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                5,
+                                                fi,
+                                                bid,
+                                                u32.MaxValue,
+                                                1,
+                                                "LIR V5: PhiArg ValVReg is undefined or multiply-defined",
+                                            );
+                                        } else if (
+                                            blkReachable
+                                            && LirvBlockInFn(predBid, fnBlockFirst, fnBlockEnd)
+                                        ) {
+                                            u32 predLocal = SubU32(predBid, fnBlockFirst);
+                                            if (LirvIsBlockReachable(
+                                                lBlocks,
+                                                fnBlockFirst,
+                                                predLocal,
+                                            )) {
+                                                if (!LirvBlockInFn(
+                                                    valDefBlock,
+                                                    fnBlockFirst,
+                                                    fnBlockEnd,
+                                                )) {
+                                                    LirvRecordErr(
+                                                        st,
+                                                        pDiags,
+                                                        text,
+                                                        5,
+                                                        fi,
+                                                        bid,
+                                                        u32.MaxValue,
+                                                        1,
+                                                        "LIR V5: PhiArg ValVReg DefBlock outside function",
+                                                    );
+                                                } else {
+                                                    u32 defLocal = SubU32(
+                                                        valDefBlock,
+                                                        fnBlockFirst,
+                                                    );
+
+                                                    if (
+                                                        !LirvIsBlockReachable(lBlocks, fnBlockFirst, defLocal)
+                                                        || !LirvDominates(lBlocks, fnBlockFirst, defLocal, predLocal)
+                                                    ) {
+                                                        LirvRecordErr(
+                                                            st,
+                                                            pDiags,
+                                                            text,
+                                                            5,
+                                                            fi,
+                                                            bid,
+                                                            u32.MaxValue,
+                                                            1,
+                                                            "LIR V5: PhiArg ValVReg does not dominate PredBlockId",
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ai = AddU32(ai, 1);
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        u32 iid = AddU32(instFirst, ii);
+                        if (lInsts.TryGetAt(iid, out var ins)) {
+                            u8 op = ins.Op;
+                            if (LirvOpSrcAIsVRegRequired(op)) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcA,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            } else if (LirvOpSrcAIsVRegOptional(op) && ins.SrcA != u32.MaxValue) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcA,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            if (op == LirOpCall) {
+                                if (ins.SrcA >= lFns.LiveCount) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V5: Call callee SrcA out of LirFns bounds",
+                                    );
+                                } else if (lFns.TryGetAt(ins.SrcA, out var targetFn)) {
+                                    if (targetFn.Reachable != 1) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V5: Call callee SrcA references unreachable (dead) function",
+                                        );
+                                    }
+                                } else {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V5: failed to read Call target function record",
+                                    );
+                                }
+                            } else if (op == LirOpRet) {
+                                if (fnRetTy == LirTyVoid) {
+                                    if (ins.SrcA != u32.MaxValue) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            5,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V5: void function Ret must not carry a return value VReg",
+                                        );
+                                    }
+                                } else if (ins.SrcA == u32.MaxValue) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        5,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V5: non-void function Ret missing required return value VReg",
+                                    );
+                                } else {
+                                    LirvCheckUseVReg(
+                                        lFns,
+                                        lBlocks,
+                                        lVRegs,
+                                        vregMeta,
+                                        fi,
+                                        bid,
+                                        bi,
+                                        iid,
+                                        ii,
+                                        ins.Line,
+                                        ins.SrcA,
+                                        st,
+                                        pDiags,
+                                        text,
+                                    );
+                                }
+                            }
+
+                            if (LirvOpSrcBIsVRegRequired(op)) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcB,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            } else if (LirvOpSrcBIsVRegOptional(op) && ins.SrcB != u32.MaxValue) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.SrcB,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            if (op == LirOpSelect || op == LirOpStoreCol || op == LirOpStoreColNt) {
+                                LirvCheckUseVReg(
+                                    lFns,
+                                    lBlocks,
+                                    lVRegs,
+                                    vregMeta,
+                                    fi,
+                                    bid,
+                                    bi,
+                                    iid,
+                                    ii,
+                                    ins.Line,
+                                    ins.Extra,
+                                    st,
+                                    pDiags,
+                                    text,
+                                );
+                            }
+
+                            u32 oi = 0;
+                            while (oi < ins.OpCount) {
+                                if (lOps.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                                    if (opItem.Kind == 0) {
+                                        LirvCheckUseVReg(
+                                            lFns,
+                                            lBlocks,
+                                            lVRegs,
+                                            vregMeta,
+                                            fi,
+                                            bid,
+                                            bi,
+                                            iid,
+                                            ii,
+                                            ins.Line,
+                                            opItem.VRegOrVal,
+                                            st,
+                                            pDiags,
+                                            text,
+                                        );
+                                    }
+                                }
+
+                                oi = AddU32(oi, 1);
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 7: V6 — Stratum Monotonicity & S0 Scratch Non-Escape (`FirstErrKind=6`)
+// ============================================================================
+void LirvPassV6(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirCols lCols,
+    in LirvFnFlags fnFlags,
+    LirvVRegMeta vregMeta,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (v1Ok == 1) {
+            u32 fnBlockFirst = 0;
+            u32 fnBlockCount = 0;
+            u32 fnVRegFirst = 0;
+            u32 fnVRegCount = 0;
+            u8 fnStratum = 0;
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                fnBlockFirst = fnRec.BlockFirst;
+                fnBlockCount = fnRec.BlockCount;
+                fnVRegFirst = fnRec.VRegFirst;
+                fnVRegCount = fnRec.VRegCount;
+                fnStratum = fnRec.Stratum;
+            }
+            u32 fnVRegEnd = AddU32(fnVRegFirst, fnVRegCount);
+
+            u32 vi = 0;
+            while (vi < fnVRegCount) {
+                if (lVRegs.TryGetAt(AddU32(fnVRegFirst, vi), out var vr)) {
+                    if (vr.Stratum > 3) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            6,
+                            fi,
+                            fnBlockFirst,
+                            u32.MaxValue,
+                            1,
+                            "LIR V6: VReg Stratum out of range (0..3)",
+                        );
+                    }
+                }
+
+                vi = AddU32(vi, 1);
+            }
+
+            bool canTrackS0 = (fnVRegCount <= 65_536) && LirvPrepareVRegMeta(vregMeta, fnVRegCount);
+            if (fnVRegCount > 65_536) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    6,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V6: function VRegCount exceeds 65536 S0-escape tracker slab",
+                );
+            } else if (!canTrackS0) {
+                LirvMarkOverflow(st);
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    6,
+                    fi,
+                    fnBlockFirst,
+                    u32.MaxValue,
+                    1,
+                    "LIR V6: failed to prepare S0-escape tracker slab",
+                );
+            }
+
+            u32 bi = 0;
+            while (bi < fnBlockCount) {
+                u32 bid = AddU32(fnBlockFirst, bi);
+                u32 phiFirst = 0;
+                u32 phiCount = 0;
+                u32 instFirst = 0;
+                u32 instCount = 0;
+                if (lBlocks.TryGetAt(bid, out var blk)) {
+                    if (blk.Stratum > 3) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            6,
+                            fi,
+                            bid,
+                            u32.MaxValue,
+                            1,
+                            "LIR V6: basic block Stratum out of range (0..3)",
+                        );
+                    }
+
+                    phiFirst = blk.PhiFirst;
+                    phiCount = blk.PhiCount;
+                    instFirst = blk.InstFirst;
+                    instCount = blk.InstCount;
+                }
+
+                u32 phiI = 0;
+                while (phiI < phiCount) {
+                    if (lPhis.TryGetAt(AddU32(phiFirst, phiI), out var ph)) {
+                        if (ph.Stratum > 3) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                6,
+                                fi,
+                                bid,
+                                u32.MaxValue,
+                                1,
+                                "LIR V6: Phi Stratum out of range (0..3)",
+                            );
+                        }
+                    }
+
+                    phiI = AddU32(phiI, 1);
+                }
+
+                u32 ii = 0;
+                while (ii < instCount) {
+                    u32 iid = AddU32(instFirst, ii);
+                    if (lInsts.TryGetAt(iid, out var ins)) {
+                        if (ins.Stratum > 3) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                6,
+                                fi,
+                                bid,
+                                iid,
+                                ins.Line,
+                                "LIR V6: instruction Stratum out of range (0..3)",
+                            );
+                        }
+
+                        if (ins.Stratum > fnStratum) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                6,
+                                fi,
+                                bid,
+                                iid,
+                                ins.Line,
+                                "LIR V6: instruction Stratum exceeds enclosing function Stratum",
+                            );
+                        }
+
+                        if (ins.Op == LirOpLoadCol) {
+                            if (ins.Stratum < BcastStratumS1) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: LoadCol requires Stratum >= S1",
+                                );
+                            }
+                        } else if (ins.Op == LirOpStoreCol) {
+                            if (ins.Stratum < BcastStratumS2) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreCol requires Stratum >= S2",
+                                );
+                            }
+                        } else if (ins.Op == LirOpStoreColNt) {
+                            if (ins.Stratum < BcastStratumS2) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreColNt requires Stratum >= S2",
+                                );
+                            }
+
+                            if (ins.SrcA >= lCols.LiveCount) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: StoreColNt column index out of LirCols bounds",
+                                );
+                            } else if (lCols.TryGetAt(ins.SrcA, out var colRec)) {
+                                if (
+                                    colRec.IsStreamWrite != 1
+                                    || colRec.IsLive != 1
+                                    || colRec.IsGhost != 0
+                                ) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        6,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V6: StoreColNt requires live non-ghost streaming-write column",
+                                    );
+                                }
+                            }
+                        } else if (ins.Op == LirOpScratchMark || ins.Op == LirOpScratchRewind) {
+                            if (ins.Stratum != BcastStratumS0) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: ScratchMark/ScratchRewind must have Stratum == S0",
+                                );
+                            }
+                        } else if (ins.Op == LirOpDynDispatch) {
+                            if (ins.Stratum < BcastStratumS3) {
+                                LirvRecordErr(
+                                    st,
+                                    pDiags,
+                                    text,
+                                    6,
+                                    fi,
+                                    bid,
+                                    iid,
+                                    ins.Line,
+                                    "LIR V6: DynDispatch requires Stratum >= S3",
+                                );
+                            }
+                        }
+
+                        if (canTrackS0) {
+                            if (ins.Op == LirOpStackAlloc || ins.Op == LirOpScratchMark) {
+                                if (
+                                    ins.DstVReg != u32.MaxValue
+                                    && LirvVRegInFn(ins.DstVReg, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDst = SubU32(ins.DstVReg, fnVRegFirst);
+                                    u8 vrStratum = ins.Stratum;
+                                    if (lVRegs.TryGetAt(ins.DstVReg, out var vr)) {
+                                        vrStratum = vr.Stratum;
+                                    }
+                                    if (vregMeta.TryGetAt(localDst, out var vm)) {
+                                        if (
+                                            ins.Op == LirOpScratchMark
+                                            || ins.Stratum == BcastStratumS0
+                                            || vrStratum == BcastStratumS0
+                                        ) {
+                                            vm.IsS0Handle = 1;
+                                        }
+                                        if (ins.Op == LirOpScratchMark) {
+                                            vm.IsScratchMark = 1;
+                                            vm.MarkOrigin = ins.DstVReg;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ii = AddU32(ii, 1);
+                }
+                bi = AddU32(bi, 1);
+            }
+
+            if (canTrackS0) {
+                // Bounded S0 (MAY) & ScratchMark (MUST) taint propagation through Copy / Select / Phi
+                u32 propIter = 0;
+                bool propChanged = true;
+                while (propChanged && propIter < 128) {
+                    propChanged = false;
+                    propIter = AddU32(propIter, 1);
+                    bi = 0;
+                    while (bi < fnBlockCount) {
+                        u32 bid = AddU32(fnBlockFirst, bi);
+                        u32 phiFirst = 0;
+                        u32 phiCount = 0;
+                        u32 instFirst = 0;
+                        u32 instCount = 0;
+                        if (lBlocks.TryGetAt(bid, out var blk)) {
+                            phiFirst = blk.PhiFirst;
+                            phiCount = blk.PhiCount;
+                            instFirst = blk.InstFirst;
+                            instCount = blk.InstCount;
+                        }
+
+                        u32 phiI = 0;
+                        while (phiI < phiCount) {
+                            if (lPhis.TryGetAt(AddU32(phiFirst, phiI), out var ph)) {
+                                if (
+                                    ph.DstVReg != u32.MaxValue
+                                    && LirvVRegInFn(ph.DstVReg, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDst = SubU32(ph.DstVReg, fnVRegFirst);
+                                    bool hasS0 = false;
+                                    bool allMarks = ph.ArgCount > 0;
+                                    u32 markOrg = u32.MaxValue;
+                                    u32 ai = 0;
+                                    while (ai < ph.ArgCount) {
+                                        bool argIsMark = false;
+                                        if (lPhiArgs.TryGetAt(
+                                            AddU32(ph.ArgFirst, ai),
+                                            out var pa,
+                                        )) {
+                                            if (LirvVRegInFn(pa.ValVReg, fnVRegFirst, fnVRegEnd)) {
+                                                u32 localVal = SubU32(pa.ValVReg, fnVRegFirst);
+                                                if (vregMeta.TryGetAt(localVal, out var vmVal)) {
+                                                    if (vmVal.IsS0Handle == 1) {
+                                                        hasS0 = true;
+                                                    }
+                                                    if (vmVal.IsScratchMark == 1) {
+                                                        argIsMark = true;
+                                                        if (markOrg == u32.MaxValue) {
+                                                            markOrg = vmVal.MarkOrigin;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (!argIsMark) {
+                                            allMarks = false;
+                                        }
+                                        ai = AddU32(ai, 1);
+                                    }
+                                    if (vregMeta.TryGetAt(localDst, out var vmDst)) {
+                                        if (hasS0 && vmDst.IsS0Handle == 0) {
+                                            vmDst.IsS0Handle = 1;
+                                            propChanged = true;
+                                        }
+                                        if (allMarks && vmDst.IsScratchMark == 0) {
+                                            vmDst.IsScratchMark = 1;
+                                            vmDst.MarkOrigin = markOrg;
+                                            propChanged = true;
+                                        }
+                                    }
+                                }
+                            }
+                            phiI = AddU32(phiI, 1);
+                        }
+
+                        u32 ii = 0;
+                        while (ii < instCount) {
+                            if (lInsts.TryGetAt(AddU32(instFirst, ii), out var ins)) {
+                                if (
+                                    ins.DstVReg != u32.MaxValue
+                                    && LirvVRegInFn(ins.DstVReg, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDst = SubU32(ins.DstVReg, fnVRegFirst);
+                                    if (ins.Op == LirOpCopy) {
+                                        if (LirvVRegInFn(ins.SrcA, fnVRegFirst, fnVRegEnd)) {
+                                            u32 localSrc = SubU32(ins.SrcA, fnVRegFirst);
+                                            u8 srcS0 = 0;
+                                            u8 srcMark = 0;
+                                            u32 srcOrg = u32.MaxValue;
+                                            if (vregMeta.TryGetAt(localSrc, out var vmSrc)) {
+                                                srcS0 = vmSrc.IsS0Handle;
+                                                srcMark = vmSrc.IsScratchMark;
+                                                srcOrg = vmSrc.MarkOrigin;
+                                            }
+                                            if (vregMeta.TryGetAt(localDst, out var vmDst)) {
+                                                if (srcS0 == 1 && vmDst.IsS0Handle == 0) {
+                                                    vmDst.IsS0Handle = 1;
+                                                    propChanged = true;
+                                                }
+                                                if (srcMark == 1 && vmDst.IsScratchMark == 0) {
+                                                    vmDst.IsScratchMark = 1;
+                                                    vmDst.MarkOrigin = srcOrg;
+                                                    propChanged = true;
+                                                }
+                                            }
+                                        }
+                                    } else if (ins.Op == LirOpSelect) {
+                                        bool srcS0 = false;
+                                        if (LirvVRegInFn(ins.SrcB, fnVRegFirst, fnVRegEnd)) {
+                                            if (vregMeta.TryGetAt(
+                                                SubU32(ins.SrcB, fnVRegFirst),
+                                                out var vmB,
+                                            )) {
+                                                if (vmB.IsS0Handle == 1) {
+                                                    srcS0 = true;
+                                                }
+                                            }
+                                        }
+                                        if (LirvVRegInFn(ins.Extra, fnVRegFirst, fnVRegEnd)) {
+                                            if (vregMeta.TryGetAt(
+                                                SubU32(ins.Extra, fnVRegFirst),
+                                                out var vmE,
+                                            )) {
+                                                if (vmE.IsS0Handle == 1) {
+                                                    srcS0 = true;
+                                                }
+                                            }
+                                        }
+                                        if (srcS0) {
+                                            if (vregMeta.TryGetAt(localDst, out var vmDst2)) {
+                                                if (vmDst2.IsS0Handle == 0) {
+                                                    vmDst2.IsS0Handle = 1;
+                                                    propChanged = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ii = AddU32(ii, 1);
+                        }
+                        bi = AddU32(bi, 1);
+                    }
+                }
+
+                if (propChanged) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        6,
+                        fi,
+                        fnBlockFirst,
+                        u32.MaxValue,
+                        1,
+                        "LIR V6: S0/ScratchMark taint propagation failed to converge",
+                    );
+                }
+
+                // Enforce S0 non-escape on Ret/Store/StoreNt/StoreCol/StoreColNt/DpsWrite and ScratchRewind operand validity
+                bi = 0;
+                while (bi < fnBlockCount) {
+                    u32 bid = AddU32(fnBlockFirst, bi);
+                    u32 instFirst = 0;
+                    u32 instCount = 0;
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        instFirst = blk.InstFirst;
+                        instCount = blk.InstCount;
+                    }
+                    u32 ii = 0;
+                    while (ii < instCount) {
+                        u32 iid = AddU32(instFirst, ii);
+                        if (lInsts.TryGetAt(iid, out var ins)) {
+                            if (ins.Op == LirOpRet && ins.SrcA != u32.MaxValue) {
+                                if (LirvVRegInFn(ins.SrcA, fnVRegFirst, fnVRegEnd)) {
+                                    u32 localRet = SubU32(ins.SrcA, fnVRegFirst);
+                                    if (vregMeta.TryGetAt(localRet, out var vmRet)) {
+                                        if (vmRet.IsS0Handle == 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                6,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V6: S0 scratch/stack handle escapes function via Ret",
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if (ins.Op == LirOpStore || ins.Op == LirOpStoreNt) {
+                                if (
+                                    ins.SrcB != u32.MaxValue
+                                    && LirvVRegInFn(ins.SrcB, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localStoreVal = SubU32(ins.SrcB, fnVRegFirst);
+                                    if (vregMeta.TryGetAt(localStoreVal, out var vmStoreVal)) {
+                                        if (vmStoreVal.IsS0Handle == 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                6,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V6: S0 scratch/stack handle escapes via Store/StoreNt value operand",
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if (ins.Op == LirOpStoreCol || ins.Op == LirOpStoreColNt) {
+                                if (
+                                    ins.Extra != u32.MaxValue
+                                    && LirvVRegInFn(ins.Extra, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localColVal = SubU32(ins.Extra, fnVRegFirst);
+                                    if (vregMeta.TryGetAt(localColVal, out var vmColVal)) {
+                                        if (vmColVal.IsS0Handle == 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                6,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V6: S0 scratch/stack handle escapes into column via StoreCol/StoreColNt",
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if (ins.Op == LirOpDpsWrite) {
+                                if (
+                                    ins.SrcB != u32.MaxValue
+                                    && LirvVRegInFn(ins.SrcB, fnVRegFirst, fnVRegEnd)
+                                ) {
+                                    u32 localDpsVal = SubU32(ins.SrcB, fnVRegFirst);
+                                    if (vregMeta.TryGetAt(localDpsVal, out var vmDpsVal)) {
+                                        if (vmDpsVal.IsS0Handle == 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                6,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V6: S0 scratch/stack handle escapes into DPS destination via DpsWrite",
+                                            );
+                                        }
+                                    }
+                                }
+                            } else if (ins.Op == LirOpScratchRewind) {
+                                bool rewindValid = false;
+                                if (LirvVRegInFn(ins.SrcA, fnVRegFirst, fnVRegEnd)) {
+                                    u32 localSrc = SubU32(ins.SrcA, fnVRegFirst);
+                                    if (vregMeta.TryGetAt(localSrc, out var vmSrc)) {
+                                        if (vmSrc.IsScratchMark == 1) {
+                                            rewindValid = true;
+                                        }
+                                    }
+                                }
+                                if (!rewindValid) {
+                                    LirvRecordErr(
+                                        st,
+                                        pDiags,
+                                        text,
+                                        6,
+                                        fi,
+                                        bid,
+                                        iid,
+                                        ins.Line,
+                                        "LIR V6: ScratchRewind operand was not produced by ScratchMark",
+                                    );
+                                }
+                            }
+                        }
+
+                        ii = AddU32(ii, 1);
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 8: V7 — Zero Dead-Fn / Dead-Col / Ghost Leakage (`FirstErrKind=7`)
+// ============================================================================
+void LirvPassV7(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirCols lCols,
+    in LirvFnFlags fnFlags,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 ci = 0;
+    while (ci < lCols.LiveCount) {
+        if (!lCols.TryGetAt(ci, out var colEntry)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                7,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V7: failed to read LirCols record",
+            );
+        } else {
+            if (colEntry.IsLive != 1) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    7,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V7: dead column (IsLive == 0) leaked into LirCols",
+                );
+            }
+
+            if (colEntry.IsGhost != 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    7,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V7: ghost column (IsGhost != 0) leaked into LirCols",
+                );
+            }
+        }
+
+        ci = AddU32(ci, 1);
+    }
+
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+        }
+        if (lFns.TryGetAt(fi, out var fnRec)) {
+            if (fnRec.Reachable != 1) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    7,
+                    fi,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V7: unreachable (dead) function leaked into LirFns",
+                );
+            }
+
+            if (v1Ok == 1) {
+                u32 bi = 0;
+                while (bi < fnRec.BlockCount) {
+                    u32 bid = AddU32(fnRec.BlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        u32 ii = 0;
+                        while (ii < blk.InstCount) {
+                            u32 iid = AddU32(blk.InstFirst, ii);
+                            if (lInsts.TryGetAt(iid, out var ins)) {
+                                if (
+                                    ins.Op == LirOpLoadCol
+                                    || ins.Op == LirOpStoreCol
+                                    || ins.Op == LirOpStoreColNt
+                                ) {
+                                    if (ins.SrcA >= lCols.LiveCount) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            7,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V7: column op references out-of-bounds LirCols slot",
+                                        );
+                                    } else if (lCols.TryGetAt(ins.SrcA, out var colRec)) {
+                                        if (colRec.IsLive != 1) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                7,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V7: dead column leaked into LIR column op",
+                                            );
+                                        }
+
+                                        if (colRec.IsGhost != 0) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                7,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V7: ghost column leaked into LIR column op",
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+
+                            ii = AddU32(ii, 1);
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 9: V8 — Bounded Dyn Table Closure (`FirstErrKind=8`)
+// ============================================================================
+bool LirvVerifyDynHandle(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirPhis lPhis,
+    in LirVRegs lVRegs,
+    u32 fi,
+    u32 useBid,
+    u32 useLocal,
+    u32 instLocalIdx,
+    u8 v4Ok,
+    u32 handleVReg,
+) {
+    u32 fnBlockFirst = 0;
+    u32 fnBlockEnd = 0;
+    u32 fnVRegFirst = 0;
+    u32 fnVRegEnd = 0;
+    if (lFns.TryGetAt(fi, out var fnRec)) {
+        fnBlockFirst = fnRec.BlockFirst;
+        fnBlockEnd = AddU32(fnRec.BlockFirst, fnRec.BlockCount);
+        fnVRegFirst = fnRec.VRegFirst;
+        fnVRegEnd = AddU32(fnRec.VRegFirst, fnRec.VRegCount);
+    }
+
+    if (handleVReg == u32.MaxValue || !LirvVRegInFn(handleVReg, fnVRegFirst, fnVRegEnd)) {
+        return false;
+    }
+    if (!lVRegs.TryGetAt(handleVReg, out var vr)) {
+        return false;
+    }
+    if (vr.FnId != fi) {
+        return false;
+    }
+    if (vr.Ty != LirTyDynHandle) {
+        return false;
+    }
+
+    u32 defBlock = vr.DefBlock;
+    u32 defIdx = vr.DefIdx;
+    u8 defKind = vr.DefKind;
+    u32 defLocalIdx = 0;
+
+    if (defKind == LirDefParam) {
+        if (defBlock != fnBlockFirst && defBlock != u32.MaxValue) {
+            return false;
+        }
+        defBlock = fnBlockFirst;
+        if (lBlocks.TryGetAt(fnBlockFirst, out var entryBlk)) {
+            u32 entryEnd = AddU32(entryBlk.InstFirst, entryBlk.InstCount);
+            if (defIdx >= entryBlk.InstFirst && defIdx < entryEnd) {
+                if (lInsts.TryGetAt(defIdx, out var pIn1)) {
+                    if (pIn1.Op == LirOpParam && pIn1.DstVReg == handleVReg) {
+                        defLocalIdx = SubU32(defIdx, entryBlk.InstFirst);
+                        if (defBlock == useBid && defLocalIdx >= instLocalIdx) {
+                            return false;
+                        }
+                    }
+                }
+            } else if (defIdx < entryBlk.InstCount) {
+                if (lInsts.TryGetAt(AddU32(entryBlk.InstFirst, defIdx), out var pIn2)) {
+                    if (pIn2.Op == LirOpParam && pIn2.DstVReg == handleVReg) {
+                        defLocalIdx = defIdx;
+                        if (defBlock == useBid && defLocalIdx >= instLocalIdx) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (defKind == LirDefPhi) {
+        if (!LirvBlockInFn(defBlock, fnBlockFirst, fnBlockEnd)) {
+            return false;
+        }
+        if (!lBlocks.TryGetAt(defBlock, out var defBlk)) {
+            return false;
+        }
+        bool foundPhi = false;
+        if (defIdx < defBlk.PhiCount) {
+            if (lPhis.TryGetAt(AddU32(defBlk.PhiFirst, defIdx), out var ph1)) {
+                if (ph1.DstVReg == handleVReg) {
+                    foundPhi = true;
+                }
+            }
+        }
+        if (!foundPhi) {
+            u32 phiEnd = AddU32(defBlk.PhiFirst, defBlk.PhiCount);
+            if (defIdx >= defBlk.PhiFirst && defIdx < phiEnd) {
+                if (lPhis.TryGetAt(defIdx, out var ph2)) {
+                    if (ph2.DstVReg == handleVReg) {
+                        foundPhi = true;
+                    }
+                }
+            }
+        }
+        if (!foundPhi) {
+            return false;
+        }
+    } else if (defKind == LirDefInst) {
+        if (!LirvBlockInFn(defBlock, fnBlockFirst, fnBlockEnd)) {
+            return false;
+        }
+        if (!lBlocks.TryGetAt(defBlock, out var defBlk)) {
+            return false;
+        }
+        bool foundInst = false;
+        if (defIdx < defBlk.InstCount) {
+            if (lInsts.TryGetAt(AddU32(defBlk.InstFirst, defIdx), out var in1)) {
+                if (in1.DstVReg == handleVReg) {
+                    foundInst = true;
+                    defLocalIdx = defIdx;
+                }
+            }
+        }
+        if (!foundInst) {
+            u32 instEnd = AddU32(defBlk.InstFirst, defBlk.InstCount);
+            if (defIdx >= defBlk.InstFirst && defIdx < instEnd) {
+                if (lInsts.TryGetAt(defIdx, out var in2)) {
+                    if (in2.DstVReg == handleVReg) {
+                        foundInst = true;
+                        defLocalIdx = SubU32(defIdx, defBlk.InstFirst);
+                    }
+                }
+            }
+        }
+        if (!foundInst) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    if (v4Ok == 1 && LirvIsBlockReachable(lBlocks, fnBlockFirst, useLocal)) {
+        if (defBlock == useBid) {
+            if (defKind == LirDefInst && defLocalIdx >= instLocalIdx) {
+                return false;
+            }
+        } else {
+            u32 defLocal = SubU32(defBlock, fnBlockFirst);
+            if (
+                !LirvIsBlockReachable(lBlocks, fnBlockFirst, defLocal)
+                || !LirvDominates(lBlocks, fnBlockFirst, defLocal, useLocal)
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void LirvVerifyDynTableClosure(
+    in LirDynImpls lDynImpls,
+    LirvPredBits dynBits,
+    u32 tableId,
+    u32 implFirst,
+    u32 implCount,
+    u32 methodCount,
+    u32 expectedRows,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    if (!LirvPreparePredBits(dynBits, expectedRows)) {
+        LirvMarkOverflow(st);
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            8,
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            1,
+            "LIR V8: failed to prepare Dyn closure bitset slab",
+        );
+
+        return;
+    }
+
+    u32 uniquePairs = 0;
+    u32 k = 0;
+    while (k < expectedRows) {
+        u32 rowIdx = AddU32(implFirst, k);
+        if (!lDynImpls.TryGetAt(rowIdx, out var imp)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: failed to read LirDynImpls row within table slice",
+            );
+        } else if (imp.TableId != tableId) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: LirDynTables slice contains row with mismatched TableId",
+            );
+        } else {
+            u16 rawTag = imp.ImplTag;
+            u32 tagU32 = rawTag.ProvenTo<u32>();
+            if (tagU32 >= 1 && tagU32 <= implCount && imp.MethodIdx < methodCount) {
+                u32 pairIdx = AddU32(SubU32(tagU32, 1) *% methodCount, imp.MethodIdx);
+                u32 word = pairIdx / 64;
+                u64 mask = LirvBit64(pairIdx);
+                if (dynBits.TryGetAt(word, out var wb)) {
+                    if ((wb.Bits & mask) != 0) {
+                        LirvRecordErr(
+                            st,
+                            pDiags,
+                            text,
+                            8,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            u32.MaxValue,
+                            1,
+                            "LIR V8: duplicate (TableId, ImplTag, MethodIdx) entry in LirDynImpls",
+                        );
+                    } else {
+                        wb.Bits = wb.Bits | mask;
+                        uniquePairs = AddU32(uniquePairs, 1);
+                    }
+                }
+            }
+        }
+        k = AddU32(k, 1);
+    }
+
+    if (uniquePairs != expectedRows) {
+        LirvRecordErr(
+            st,
+            pDiags,
+            text,
+            8,
+            u32.MaxValue,
+            u32.MaxValue,
+            u32.MaxValue,
+            1,
+            "LIR V8: incomplete Dyn table closure — missing (ImplTag, MethodIdx) entry",
+        );
+    }
+}
+
+void LirvPassV8(
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirPhis lPhis,
+    in LirVRegs lVRegs,
+    in LirDynTables lDynTables,
+    in LirDynImpls lDynImpls,
+    in LirvFnFlags fnFlags,
+    LirvPredBits dynBits,
+    LirvState st,
+    LirvPendingDiags pDiags,
+    Text text,
+) {
+    u32 dti = 0;
+    while (dti < lDynTables.LiveCount) {
+        if (st.TryGetAt(0, out var sd)) {
+            sd.CheckedDynTables = AddU32(sd.CheckedDynTables, 1);
+        }
+        if (!lDynTables.TryGetAt(dti, out var dt)) {
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                8,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V8: failed to read LirDynTables record",
+            );
+        } else {
+            if (dt.ImplCount == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has zero implementations (ImplCount == 0)",
+                );
+            }
+
+            if (dt.MethodCount == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has zero methods (MethodCount == 0)",
+                );
+            }
+
+            if (dt.BrandId == 0) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has invalid zero BrandId",
+                );
+            }
+
+            bool brandSymOk = false;
+            if (dt.BrandSym != 0) {
+                if (StrLen(text.Get(dt.BrandSym)) > 0) {
+                    brandSymOk = true;
+                }
+            }
+            if (!brandSymOk) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables entry has missing or empty BrandSym",
+                );
+            }
+
+            bool sliceOk = false;
+            u32 expectedRows = 0;
+            if (dt.ImplFirst > lDynImpls.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynTables ImplFirst out of LirDynImpls bounds",
+                );
+            } else if (dt.ImplCount > 0 && dt.MethodCount > 0) {
+                u32 availRows = SubU32(lDynImpls.LiveCount, dt.ImplFirst);
+                if (dt.ImplCount > availRows / dt.MethodCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynTables ImplFirst + ImplCount*MethodCount exceeds LirDynImpls bounds",
+                    );
+                } else {
+                    expectedRows = dt.ImplCount *% dt.MethodCount;
+                    sliceOk = true;
+                }
+            }
+
+            if (sliceOk) {
+                LirvVerifyDynTableClosure(
+                    lDynImpls,
+                    dynBits,
+                    dti,
+                    dt.ImplFirst,
+                    dt.ImplCount,
+                    dt.MethodCount,
+                    expectedRows,
+                    st,
+                    pDiags,
+                    text,
+                );
+            }
+        }
+
+        dti = AddU32(dti, 1);
+    }
+
+    u32 dii = 0;
+    while (dii < lDynImpls.LiveCount) {
+        if (lDynImpls.TryGetAt(dii, out var imp)) {
+            if (imp.TableId >= lDynTables.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynImpls TableId out of LirDynTables bounds",
+                );
+            } else if (lDynTables.TryGetAt(imp.TableId, out var dt)) {
+                u16 rawTag = imp.ImplTag;
+                u32 tagU32 = rawTag.ProvenTo<u32>();
+                if (tagU32 < 1 || tagU32 > dt.ImplCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls ImplTag outside 1..ImplCount",
+                    );
+                }
+
+                if (imp.MethodIdx >= dt.MethodCount) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls MethodIdx out of MethodCount bounds",
+                    );
+                }
+
+                if (dt.ImplFirst <= lDynImpls.LiveCount && dt.ImplCount > 0 && dt.MethodCount > 0) {
+                    u32 avail = SubU32(lDynImpls.LiveCount, dt.ImplFirst);
+                    if (dt.ImplCount <= avail / dt.MethodCount) {
+                        u32 sliceEnd = AddU32(dt.ImplFirst, dt.ImplCount *% dt.MethodCount);
+                        if (dii < dt.ImplFirst || dii >= sliceEnd) {
+                            LirvRecordErr(
+                                st,
+                                pDiags,
+                                text,
+                                8,
+                                u32.MaxValue,
+                                u32.MaxValue,
+                                u32.MaxValue,
+                                1,
+                                "LIR V8: LirDynImpls row lies outside its LirDynTables slice",
+                            );
+                        }
+                    }
+                }
+            }
+
+            if (imp.TargetLirFn >= lFns.LiveCount) {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: LirDynImpls TargetLirFn out of LirFns bounds",
+                );
+            } else if (lFns.TryGetAt(imp.TargetLirFn, out var targetFn)) {
+                if (targetFn.Reachable != 1) {
+                    LirvRecordErr(
+                        st,
+                        pDiags,
+                        text,
+                        8,
+                        imp.TargetLirFn,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        1,
+                        "LIR V8: LirDynImpls TargetLirFn points to unreachable function",
+                    );
+                }
+            } else {
+                LirvRecordErr(
+                    st,
+                    pDiags,
+                    text,
+                    8,
+                    imp.TargetLirFn,
+                    u32.MaxValue,
+                    u32.MaxValue,
+                    1,
+                    "LIR V8: failed to read LirDynImpls TargetLirFn record",
+                );
+            }
+        }
+
+        dii = AddU32(dii, 1);
+    }
+
+    u32 fi = 0;
+    while (fi < lFns.LiveCount) {
+        u8 v1Ok = 0;
+        u8 v4Ok = 0;
+        if (fnFlags.TryGetAt(fi, out var ff)) {
+            v1Ok = ff.V1Ok;
+            v4Ok = ff.V4Ok;
+        }
+        if (v1Ok == 1) {
+            if (lFns.TryGetAt(fi, out var fnRec)) {
+                u32 bi = 0;
+                while (bi < fnRec.BlockCount) {
+                    u32 bid = AddU32(fnRec.BlockFirst, bi);
+                    if (lBlocks.TryGetAt(bid, out var blk)) {
+                        u32 ii = 0;
+                        while (ii < blk.InstCount) {
+                            u32 iid = AddU32(blk.InstFirst, ii);
+                            if (lInsts.TryGetAt(iid, out var ins)) {
+                                if (ins.Op == LirOpDynDispatch) {
+                                    if (ins.SrcA >= lDynTables.LiveCount) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            8,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V8: DynDispatch tableId SrcA out of LirDynTables bounds",
+                                        );
+                                    } else if (lDynTables.TryGetAt(ins.SrcA, out var dt)) {
+                                        if (ins.SrcB >= dt.MethodCount) {
+                                            LirvRecordErr(
+                                                st,
+                                                pDiags,
+                                                text,
+                                                8,
+                                                fi,
+                                                bid,
+                                                iid,
+                                                ins.Line,
+                                                "LIR V8: DynDispatch methodIdx SrcB out of MethodCount bounds",
+                                            );
+                                        }
+                                    }
+
+                                    if (!LirvVerifyDynHandle(
+                                        lFns,
+                                        lBlocks,
+                                        lInsts,
+                                        lPhis,
+                                        lVRegs,
+                                        fi,
+                                        bid,
+                                        bi,
+                                        ii,
+                                        v4Ok,
+                                        ins.Extra,
+                                    )) {
+                                        LirvRecordErr(
+                                            st,
+                                            pDiags,
+                                            text,
+                                            8,
+                                            fi,
+                                            bid,
+                                            iid,
+                                            ins.Line,
+                                            "LIR V8: DynDispatch handleVReg Extra is not a valid dominating LirTyDynHandle VReg",
+                                        );
+                                    }
+                                }
+                            }
+
+                            ii = AddU32(ii, 1);
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+}
+
+// ============================================================================
+// Section 10: Public Fail-Closed Module Verifier Entrypoint
+// ============================================================================
+pub LirVerifyReport LirVerifyModule(
+    in LirFns lFns,
+    LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirCols lCols,
+    in LirDynTables lDynTables,
+    in LirDynImpls lDynImpls,
+    in LirPreds lPreds,
+    in LirSuccs lSuccs,
+    in LirConsts lConsts,
+    Text text,
+    Diagnostics diags,
+) {
+    using var st = LirvState.Init();
+    using var pDiags = LirvPendingDiags.Init();
+    using var fnFlags = LirvFnFlags.Init();
+    using var predBits = LirvPredBits.Init();
+    using var succBits = LirvSuccBits.Init();
+    using var opBits = LirvOpBits.Init();
+    using var dfsStack = LirvDfsStack.Init();
+    using var blkMeta = LirvBlkMeta.Init();
+    using var vregMeta = LirvVRegMeta.Init();
+
+    bool slabInitOk = LirvInitState(st);
+    if (slabInitOk) {
+        if (!LirvPrepareFnFlags(fnFlags, lFns.LiveCount)) {
+            LirvMarkOverflow(st);
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: LirFns count exceeds verifier capacity (8192)",
+            );
+
+            slabInitOk = false;
+        }
+    }
+    if (slabInitOk) {
+        if (
+            !LirvPreparePredBits(predBits, lPreds.LiveCount)
+            || !LirvPrepareSuccBits(succBits, lSuccs.LiveCount)
+            || !LirvPrepareOpBits(opBits, lOps.LiveCount)
+        ) {
+            LirvMarkOverflow(st);
+            LirvRecordErr(
+                st,
+                pDiags,
+                text,
+                1,
+                u32.MaxValue,
+                u32.MaxValue,
+                u32.MaxValue,
+                1,
+                "LIR V1: Preds/Succs/Ops region exceeds verifier bitset slab capacity",
+            );
+
+            slabInitOk = false;
+        }
+    }
+
+    if (slabInitOk) {
+        // V1: Bounds & Non-Overlapping Partition Checks
+        LirvPassV1(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lPreds,
+            lSuccs,
+            lConsts,
+            fnFlags,
+            predBits,
+            succBits,
+            opBits,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V2: Block Terminators
+        LirvPassV2(lFns, lBlocks, lInsts, fnFlags, st, pDiags, text);
+
+        // V3: CFG Edge Symmetry & Target Validity
+        LirvPassV3(lFns, lBlocks, lInsts, lOps, lPreds, lSuccs, fnFlags, st, pDiags, text);
+
+        // V4: Cooper-Harvey-Kennedy Immediate Dominators (writes lBlocks.IdomBlock)
+        LirvPassV4(lFns, lBlocks, lPreds, lSuccs, fnFlags, dfsStack, blkMeta, st, pDiags, text);
+
+        // V5: SSA Single-Def, Dominance & Phi Completeness
+        LirvPassV5(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lPreds,
+            fnFlags,
+            vregMeta,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V6: Stratum Monotonicity & S0 Scratch Non-Escape
+        LirvPassV6(
+            lFns,
+            lBlocks,
+            lInsts,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            fnFlags,
+            vregMeta,
+            st,
+            pDiags,
+            text,
+        );
+
+        // V7: Zero Dead-Fn / Dead-Col / Ghost Leakage
+        LirvPassV7(lFns, lBlocks, lInsts, lCols, fnFlags, st, pDiags, text);
+
+        // V8: Bounded Dyn Table Closure
+        LirvPassV8(
+            lFns,
+            lBlocks,
+            lInsts,
+            lPhis,
+            lVRegs,
+            lDynTables,
+            lDynImpls,
+            fnFlags,
+            predBits,
+            st,
+            pDiags,
+            text,
+        );
+    }
+
+    LirvFlushDiags(pDiags, st, text, diags);
+
+    if (st.TryGetAt(0, out var finalSt)) {
+        bool isOk = slabInitOk && finalSt.Overflowed == 0 && finalSt.ErrorCount == 0 && finalSt.FirstErrKind == 0;
+        u32 repErrCount = finalSt.ErrorCount;
+        u32 repErrKind = finalSt.FirstErrKind;
+        if (!isOk && repErrCount == 0) {
+            repErrCount = 1;
+            if (repErrKind == 0) {
+                repErrKind = 1;
+            }
+        }
+        return LirVerifyReport {
+            Ok = isOk,
+            ErrorCount = repErrCount,
+            CheckedFns = finalSt.CheckedFns,
+            CheckedBlocks = finalSt.CheckedBlocks,
+            CheckedInsts = finalSt.CheckedInsts,
+            CheckedPhis = finalSt.CheckedPhis,
+            CheckedVRegs = finalSt.CheckedVRegs,
+            CheckedDynTables = finalSt.CheckedDynTables,
+            FirstErrKind = repErrKind,
+            FirstErrFn = finalSt.FirstErrFn,
+            FirstErrBlock = finalSt.FirstErrBlock,
+            FirstErrInst = finalSt.FirstErrInst,
+        };
+    }
+
+    return LirVerifyReport {
+        Ok = false,
+        ErrorCount = 1,
+        CheckedFns = 0,
+        CheckedBlocks = 0,
+        CheckedInsts = 0,
+        CheckedPhis = 0,
+        CheckedVRegs = 0,
+        CheckedDynTables = 0,
+        FirstErrKind = 1,
+        FirstErrFn = u32.MaxValue,
+        FirstErrBlock = u32.MaxValue,
+        FirstErrInst = u32.MaxValue,
+    };
+}
+
+claim "DEKKER1-LIRV-01: Stage 1 LIR Verifier is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.LirVerify, Deterministic && NoDynamicGrowth);
+}

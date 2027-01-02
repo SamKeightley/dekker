@@ -8,10 +8,13 @@
 namespace Dekker1.App;
 
 using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
 using Dekker1.BckCheck;
 using Dekker1.BckLexer;
 using Dekker1.BckParser;
 using Dekker1.C23;
+using Dekker1.C23Clib;
 using Dekker1.C23Helpers;
 using Dekker1.CanonAst;
 using Dekker1.Diag;
@@ -21,6 +24,9 @@ using Dekker1.Dmeta;
 using Dekker1.Doc;
 using Dekker1.Fmt;
 using Dekker1.Lexer;
+using Dekker1.Lir;
+using Dekker1.LirIr;
+using Dekker1.LirVerify;
 using Dekker1.Manifest;
 using Dekker1.Parser;
 using Dekker1.Smt;
@@ -627,6 +633,21 @@ i32 AppRunProveReport(
 
 bool AppBufTruncated(in Arena buf) {
     return buf.CapacityBytes <= 32 || buf.UsedBytes >= SubU32(buf.CapacityBytes, 32);
+}
+
+bool AppSafeAppendStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return false;
+    }
+    if (n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
 }
 
 bool AppExtractHeaderArg(str arg, Arena outBuf) {
@@ -1787,6 +1808,45 @@ i32 AppProcessPackageEx(
         return 0;
     }
 
+    if (mode == 5 || mode == 6 || mode == 7 || mode == 8) {
+        u32 pkgBcastEmit = SubU32(mode, 4);
+        u32 pkgSyntax = 0;
+        if (pkgModSeen > 0 && mods.LiveCount > 0) {
+            if (mods.TryGetAt(0, out var m0)) {
+                if (PathEndsWithBck(text.Get(m0.Path))) {
+                    pkgSyntax = 1;
+                }
+            }
+        }
+        return AppRunBcastLirEmit(
+            manifestPath,
+            outPath,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            reachable,
+            pkg,
+            pkgSyntax,
+            modCount,
+            libraryMode,
+            proveElide,
+            pkgBcastEmit,
+            proveJson,
+            lastNs,
+            text,
+            pkgDiags,
+        );
+    }
+
     if (mode == 2) {
         str pkgNameStr = "pkg";
         str pkgVerStr = "0.0.0";
@@ -2323,13 +2383,455 @@ void PrintCliUsage() {
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk|file.bck|dekker.toml> [--mode=dev|--mode=release] [--solver=builtin|--solver=auto] [--max-solver-ms <N>] [--out <dekker.proofs.json>] [--json]");
-    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
-    PrintStr("  dekker1 build-pkg <dekker.toml> <out.c>");
+    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta|--emit=bcast|--emit=bcast-bin|--emit=lir] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
+    PrintStr("  dekker1 build-pkg <dekker.toml> [--emit=c23|--emit=c-lib|--emit=bcast|--emit=bcast-bin|--emit=lir] <out>");
+    PrintStr("  dekker1 inspect <file.dk|file.bck|dekker.toml> [--bcast] [--lir] [--dyn] [--json] [--prove-elide|--release] [--emit=c-lib]");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
     PrintStr("  dekker1 build-elf <file.dk> <out>");
     PrintStr("  dekker1 fmt [--check] [--stdout] [--heal] [--convert=classic|clean] [--write] <file.dk|file.bck|dekker.toml|pkg_dir>...");
     PrintStr("  dekker1 view <file.dk|file.bck|dekker.toml|pkg_dir> --style=classic|clean|--c-style|--bck-style");
     PrintStr("  dekker1 doc <file.dk|file.bck|dekker.toml|pkg_dir> [--format=html|md] [-o <out_dir_or_file>]");
+}
+
+// Frame-isolated Stage 1 LIR lowering, verification, and text/JSON output (P5.1)
+[Capability(Fs)]
+i32 AppRunLirStage(
+    str labelPath,
+    str outPath,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in BcastNodes nodes,
+    in BcastFns bFns,
+    in BcastRegions bRegions,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastCols bCols,
+    in BcastDynTables bDynTables,
+    in BcastDynImpls bDynImpls,
+    in BcastDynCalls bDynCalls,
+    BcastSummary bSum,
+    u32 emitKind,
+    u32 inspectFlags,
+    Text text,
+    Diagnostics diags,
+) {
+    using var lFns = LirFns.Init();
+    using var lBlocks = LirBlocks.Init();
+    using var lInsts = LirInsts.Init();
+    using var lOps = LirOps.Init();
+    using var lPhis = LirPhis.Init();
+    using var lPhiArgs = LirPhiArgs.Init();
+    using var lVRegs = LirVRegs.Init();
+    using var lCols = LirCols.Init();
+    using var lDynTables = LirDynTables.Init();
+    using var lDynImpls = LirDynImpls.Init();
+    using var lPreds = LirPreds.Init();
+    using var lSuccs = LirSuccs.Init();
+    using var lConsts = LirConsts.Init();
+
+    var lSum = LirLowerFromBcast(
+        decls,
+        params,
+        members,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lCols,
+        lDynTables,
+        lDynImpls,
+        lPreds,
+        lSuccs,
+        lConsts,
+    );
+
+    if (!lSum.Ok || lSum.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] LIR lowering failed (fail-closed)");
+        return 1;
+    }
+
+    var lVer = LirVerifyModule(
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lCols,
+        lDynTables,
+        lDynImpls,
+        lPreds,
+        lSuccs,
+        lConsts,
+        text,
+        diags,
+    );
+
+    if (!lVer.Ok || lVer.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] LIR verification failed (fail-closed)");
+        PrintU64("FirstErrKind", lVer.FirstErrKind);
+        return 1;
+    }
+
+    if (emitKind == 3) {
+        using var lirOut = Arena.Scratch(16.MB);
+        if (!LirFormatText(
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lCols,
+            lDynTables,
+            lDynImpls,
+            lPreds,
+            lSuccs,
+            lConsts,
+            text,
+            lirOut,
+        )) {
+            PrintStr("[ERROR] LIR text formatting exceeded 16 MB buffer");
+            return 1;
+        }
+        if (AppBufTruncated(lirOut)) {
+            PrintStr("[ERROR] LIR text output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, lirOut.AsStr())) {
+            PrintStr("[ERROR] Failed to write LIR output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native Flat SoA SSA LIR ===");
+        PrintStr(labelPath);
+        PrintStr(outPath);
+        PrintU64("LIR functions", lSum.FnCount);
+        PrintU64("LIR blocks", lSum.BlockCount);
+        PrintU64("LIR instructions", lSum.InstCount);
+        PrintU64("LIR phis", lSum.PhiCount);
+        PrintU64("LIR verified", 1);
+        PrintStr("[PASS] dekker1 lowered & verified SSA LIR with zero malloc!");
+        return 0;
+    }
+
+    bool wantJson = (inspectFlags & 8) != 0;
+    if (wantJson) {
+        using var jsonOut = Arena.Scratch(256.KB);
+        if (!AppSafeAppendStr(jsonOut, "{\"bcast\":")) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        if (!BcastFormatSummaryJson(bSum, bDynTables, bDynImpls, text, jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        if (!AppSafeAppendStr(jsonOut, ",\"lir\":")) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        if (!LirFormatSummaryJson(lSum, lVer, jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        if (!AppSafeAppendStr(jsonOut, "}")) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        if (AppBufTruncated(jsonOut)) {
+            PrintStr("[ERROR] Inspect JSON buffer overflow");
+            return 1;
+        }
+        PrintStr(jsonOut.AsStr());
+        return 0;
+    }
+
+    PrintStr("=== dekker1 v0.4.0 Native BCAST / LIR / Dyn Inspector ===");
+    PrintStr(labelPath);
+    if ((inspectFlags & 1) != 0) {
+        PrintU64("BCAST node size bytes", 16);
+        PrintU64("BCAST nodes", bSum.NodeCount);
+        PrintU64("BCAST live fns", bSum.LiveFnCount);
+        PrintU64("BCAST stripped fns", bSum.StrippedFnCount);
+        PrintU64("BCAST live cols", bSum.LiveColCount);
+        PrintU64("BCAST stripped cols", bSum.StrippedColCount);
+        PrintU64("BCAST regions", bSum.RegionCount);
+        PrintU64("BCAST S0 nodes", bSum.StratumS0Count);
+        PrintU64("BCAST S1 nodes", bSum.StratumS1Count);
+        PrintU64("BCAST S2 nodes", bSum.StratumS2Count);
+        PrintU64("BCAST S3 nodes", bSum.StratumS3Count);
+        PrintU64("BCAST DPS nodes", bSum.DpsCount);
+        PrintU64("BCAST OMEGA_SIMD nodes", bSum.OmegaSimdCount);
+    }
+    if ((inspectFlags & 2) != 0) {
+        PrintU64("LIR functions", lSum.FnCount);
+        PrintU64("LIR blocks", lSum.BlockCount);
+        PrintU64("LIR instructions", lSum.InstCount);
+        PrintU64("LIR phis", lSum.PhiCount);
+        PrintU64("LIR vregs", lSum.VRegCount);
+        PrintU64("LIR elided traps", lSum.ElidedTrapCount);
+        PrintU64("LIR stream_nt stores", lSum.StreamStoreCount);
+        PrintU64("LIR verify ok", 1);
+    }
+    if ((inspectFlags & 4) != 0) {
+        PrintU64("Dyn tables", bSum.DynTableCount);
+        PrintU64("Dyn calls", bSum.DynCallCount);
+    }
+    PrintStr("[PASS] dekker1 inspect verified cleanly!");
+    return 0;
+}
+
+// Frame-isolated Stage 1 BCAST RVSDG + LIR emit/inspect orchestrator (P5.1)
+// emitKind: 1=bcast text, 2=bcast-bin (16B/node), 3=lir text, 4=inspect
+[Capability(Fs)]
+i32 AppRunBcastLirEmit(
+    str labelPath,
+    str outPath,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in DeffReachable reachable,
+    in MfstPackage pkg,
+    u32 syntaxKind,
+    u32 modCount,
+    u32 libraryMode,
+    u32 proveElide,
+    u32 emitKind,
+    u32 inspectFlags,
+    TextId nsSym,
+    Text text,
+    Diagnostics diags,
+) {
+    using var bOpts = C23hOpts.Init();
+    u32 hasMain = AppHasMainFn(decls, attrs, text, syntaxKind);
+    C23hInitOpts(bOpts, libraryMode, 0, 0, proveElide, syntaxKind, hasMain);
+
+    using var reachCols = C23hReachCols.Init();
+    C23lComputeReachableCols(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        reachable,
+        bOpts,
+        reachCols,
+        text,
+    );
+
+    using var provenElide = C23hProvenElide.Init();
+    if (proveElide != 0) {
+        AppPopulateProvenElideFromSmt(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            pkg,
+            syntaxKind,
+            modCount,
+            text,
+            nsSym,
+            provenElide,
+        );
+    }
+
+    using var nodes = BcastNodes.Init();
+    using var bFns = BcastFns.Init();
+    using var bRegions = BcastRegions.Init();
+    using var bTypes = BcastTypes.Init();
+    using var bConsts = BcastConsts.Init();
+    using var bArgs = BcastArgs.Init();
+    using var bCols = BcastCols.Init();
+    using var bDynTables = BcastDynTables.Init();
+    using var bDynImpls = BcastDynImpls.Init();
+    using var bDynCalls = BcastDynCalls.Init();
+
+    var bSum = BcastLowerModule(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        reachable,
+        reachCols,
+        provenElide,
+        bOpts,
+        text,
+        diags,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+    );
+
+    if (!bSum.Ok || bSum.ErrorCount > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] BCAST RVSDG lowering failed (fail-closed)");
+        return 1;
+    }
+
+    u32 verErrs = BcastVerify(
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+    );
+
+    if (verErrs > 0) {
+        if (diags.LiveCount > 0) {
+            EmitRenderedDiags(diags, text, labelPath, "", 0);
+        }
+        PrintStr("[ERROR] BCAST RVSDG verification failed (fail-closed)");
+        return 1;
+    }
+
+    if (emitKind == 1) {
+        using var bcastTxt = Arena.Scratch(16.MB);
+        if (!BcastFormatText(
+            nodes,
+            bFns,
+            bRegions,
+            bTypes,
+            bConsts,
+            bArgs,
+            bCols,
+            bDynTables,
+            bDynImpls,
+            text,
+            bcastTxt,
+        )) {
+            PrintStr("[ERROR] BCAST text output exceeded 16 MB buffer");
+            return 1;
+        }
+        if (AppBufTruncated(bcastTxt)) {
+            PrintStr("[ERROR] BCAST text output buffer capacity exceeded (fail-closed)");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, bcastTxt.AsStr())) {
+            PrintStr("[ERROR] Failed to write BCAST text output file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native 16-Byte BCAST RVSDG ===");
+        PrintStr(labelPath);
+        PrintStr(outPath);
+        PrintU64("BCAST nodes", bSum.NodeCount);
+        PrintU64("BCAST live fns", bSum.LiveFnCount);
+        PrintU64("BCAST stripped fns", bSum.StrippedFnCount);
+        PrintU64("BCAST live cols", bSum.LiveColCount);
+        PrintU64("BCAST stripped cols", bSum.StrippedColCount);
+        PrintStr("[PASS] dekker1 lowered & verified 16-byte BCAST RVSDG!");
+        return 0;
+    }
+
+    if (emitKind == 2) {
+        using var binBuf = Arena.Scratch(24.MB);
+        if (!BcastEncodeBinary(nodes, binBuf)) {
+            PrintStr("[ERROR] BCAST128 binary encoding failed (capacity overflow)");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, binBuf)) {
+            PrintStr("[ERROR] Failed to write BCAST128 binary file");
+            return 1;
+        }
+        PrintStr("=== dekker1 v0.4.0 Native BCAST128 Binary ===");
+        PrintStr(labelPath);
+        PrintStr(outPath);
+        PrintU64("BCAST nodes", nodes.LiveCount);
+        PrintU64("BCAST128 bytes", binBuf.UsedBytes);
+        PrintStr("[PASS] dekker1 emitted 16-byte-per-node BCAST128 binary!");
+        return 0;
+    }
+
+    return AppRunLirStage(
+        labelPath,
+        outPath,
+        decls,
+        params,
+        members,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        bSum,
+        emitKind,
+        inspectFlags,
+        text,
+        diags,
+    );
 }
 
 i32 RunCliModeEx(
@@ -2374,6 +2876,70 @@ i32 RunCliModeEx(
                 outPath,
                 headerPath,
                 1,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                proveJson,
+            );
+        }
+
+        if (StrEq(cmd, "build-bcast")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                5,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                0,
+            );
+        }
+
+        if (StrEq(cmd, "build-bcast-bin")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                6,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                0,
+            );
+        }
+
+        if (StrEq(cmd, "build-lir")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                7,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                0,
+            );
+        }
+
+        if (StrEq(cmd, "inspect")) {
+            return AppProcessPackageEx(
+                filePath,
+                "",
+                "",
+                8,
                 diagFormat,
                 libraryMode,
                 singleThreadDet,
@@ -2662,6 +3228,58 @@ i32 RunCliModeEx(
             PrintStr("[PASS] dekker1 verified .bck source with zero malloc!");
             return 0;
         }
+        if (
+            StrEq(cmd, "build-bcast")
+            || StrEq(cmd, "build-bcast-bin")
+            || StrEq(cmd, "build-lir")
+            || StrEq(cmd, "inspect")
+        ) {
+            if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+                EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+                if (diagFormat == 0) {
+                    PrintStr("[ERROR] Cannot lower BCAST/LIR: .bck source has semantic/DIR errors");
+                    PrintU64("DIR errors", dir.ErrorCount);
+                }
+                return 1;
+            }
+            u32 bckEmitKind = 4;
+            if (StrEq(cmd, "build-bcast")) {
+                bckEmitKind = 1;
+            } else if (StrEq(cmd, "build-bcast-bin")) {
+                bckEmitKind = 2;
+            } else if (StrEq(cmd, "build-lir")) {
+                bckEmitKind = 3;
+            }
+            using var bckEmptyPkgIr = MfstPackage.Init();
+            return AppRunBcastLirEmit(
+                filePath,
+                outPath,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                fnEffects,
+                waves,
+                reachable,
+                bckEmptyPkgIr,
+                1,
+                1,
+                libraryMode,
+                proveElide,
+                bckEmitKind,
+                proveJson,
+                ast.Namespace,
+                text,
+                diags,
+            );
+        }
+
         if (StrEq(cmd, "build")) {
             if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
                 EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
@@ -2922,6 +3540,58 @@ i32 RunCliModeEx(
         PrintStr("[PASS] dekker1 compiled .dk -> C23 natively with zero malloc!");
         return 0;
     }
+    if (
+        StrEq(cmd, "build-bcast")
+        || StrEq(cmd, "build-bcast-bin")
+        || StrEq(cmd, "build-lir")
+        || StrEq(cmd, "inspect")
+    ) {
+        if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+            EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
+            if (diagFormat == 0) {
+                PrintStr("[ERROR] Cannot lower BCAST/LIR: source has DIR errors");
+                PrintU64("DIR errors", dir.ErrorCount);
+            }
+            return 1;
+        }
+        u32 dkEmitKind = 4;
+        if (StrEq(cmd, "build-bcast")) {
+            dkEmitKind = 1;
+        } else if (StrEq(cmd, "build-bcast-bin")) {
+            dkEmitKind = 2;
+        } else if (StrEq(cmd, "build-lir")) {
+            dkEmitKind = 3;
+        }
+        using var dkEmptyPkgIr = MfstPackage.Init();
+        return AppRunBcastLirEmit(
+            filePath,
+            outPath,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            fnEffects,
+            waves,
+            reachable,
+            dkEmptyPkgIr,
+            0,
+            1,
+            libraryMode,
+            proveElide,
+            dkEmitKind,
+            proveJson,
+            ast.Namespace,
+            text,
+            diags,
+        );
+    }
+
     if (diagFormat == 3) {
         using var holeBufDk = Arena.Scratch(256.KB);
         BchkFormatHolesJson(holes, text, filePath, holeBufDk);
@@ -5521,7 +6191,7 @@ i32 Main() {
         return RunCliModeEx("prove", pIn, pOut, "", 0, 0, 0, 0, 0, pOpts, pJson);
     }
     if (StrEq(arg1, "build") && argc >= 4) {
-        bool emitDmeta = false;
+        u32 emitTarget = 0;
         u32 libMode = 0;
         u32 singleThread = 0;
         u32 optSize = 0;
@@ -5534,10 +6204,17 @@ i32 Main() {
         while (bi < argc) {
             var ba = CliArgAt(bi);
             if (StrEq(ba, "--emit=dmeta")) {
-                emitDmeta = true;
+                emitTarget = 1;
+            } else if (StrEq(ba, "--emit=bcast")) {
+                emitTarget = 2;
+            } else if (StrEq(ba, "--emit=bcast-bin")) {
+                emitTarget = 3;
+            } else if (StrEq(ba, "--emit=lir")) {
+                emitTarget = 4;
             } else if (StrEq(ba, "--emit=c-lib")) {
                 libMode = 1;
             } else if (StrEq(ba, "--emit=c23")) {
+                emitTarget = 0;
                 libMode = 0;
             } else if (StrEq(ba, "--single-thread-deterministic")) {
                 singleThread = 1;
@@ -5570,11 +6247,19 @@ i32 Main() {
             PrintCliUsage();
             return 1;
         }
-        if (emitDmeta) {
+        if (emitTarget == 1) {
             return RunCliMode("build-dmeta", inPath, outPath, 0);
         }
+        str buildCmd = "build";
+        if (emitTarget == 2) {
+            buildCmd = "build-bcast";
+        } else if (emitTarget == 3) {
+            buildCmd = "build-bcast-bin";
+        } else if (emitTarget == 4) {
+            buildCmd = "build-lir";
+        }
         return RunCliModeEx(
-            "build",
+            buildCmd,
             inPath,
             outPath,
             hdrPath,
@@ -5588,6 +6273,59 @@ i32 Main() {
         );
     }
 
+    if (StrEq(arg1, "inspect")) {
+        str insPath = "";
+        u32 insFlags = 0;
+        u32 insLibMode = 0;
+        u32 insProveElide = 0;
+        u32 ii = 2;
+        while (ii < argc) {
+            var ia = CliArgAt(ii);
+            if (StrEq(ia, "--bcast")) {
+                insFlags = insFlags | 1;
+            } else if (StrEq(ia, "--lir")) {
+                insFlags = insFlags | 2;
+            } else if (StrEq(ia, "--dyn")) {
+                insFlags = insFlags | 4;
+            } else if (StrEq(ia, "--json")) {
+                insFlags = insFlags | 8;
+            } else if (StrEq(ia, "--prove-elide") || StrEq(ia, "--release")) {
+                insProveElide = 1;
+            } else if (StrEq(ia, "--emit=c-lib")) {
+                insLibMode = 1;
+            } else if (StrLen(ia) > 0 && StrByteAt(ia, 0) == 45) {
+                PrintStr("error: unknown inspect flag");
+                return 2;
+            } else if (StrLen(insPath) == 0) {
+                insPath = ia;
+            } else {
+                PrintStr("error: `inspect` accepts exactly one input target");
+                return 2;
+            }
+            ii = AddU32(ii, 1);
+        }
+        if (StrLen(insPath) == 0) {
+            PrintStr("error: `dekker1 inspect` requires a `<file.dk|file.bck|dekker.toml>` target");
+            return 2;
+        }
+        if ((insFlags & 7) == 0) {
+            insFlags = insFlags | 7;
+        }
+        return RunCliModeEx(
+            "inspect",
+            insPath,
+            "",
+            "",
+            0,
+            insLibMode,
+            0,
+            0,
+            insProveElide,
+            SmtcDefaultOptions(0, 0),
+            insFlags,
+        );
+    }
+
     if (StrEq(arg1, "build-dmeta") && argc >= 4) {
         return RunCliMode("build-dmeta", CliArgAt(2), CliArgAt(3), 0);
     }
@@ -5598,6 +6336,7 @@ i32 Main() {
         return RunCliMode("build-elf", CliArgAt(2), CliArgAt(3), 0);
     }
     if (StrEq(arg1, "build-pkg") && argc >= 4) {
+        u32 pkgMode = 1;
         u32 libModePkg = 0;
         u32 singleThreadPkg = 0;
         u32 optSizePkg = 0;
@@ -5611,6 +6350,15 @@ i32 Main() {
             var pa = CliArgAt(pi);
             if (StrEq(pa, "--emit=c-lib")) {
                 libModePkg = 1;
+            } else if (StrEq(pa, "--emit=c23")) {
+                pkgMode = 1;
+                libModePkg = 0;
+            } else if (StrEq(pa, "--emit=bcast")) {
+                pkgMode = 5;
+            } else if (StrEq(pa, "--emit=bcast-bin")) {
+                pkgMode = 6;
+            } else if (StrEq(pa, "--emit=lir")) {
+                pkgMode = 7;
             } else if (StrEq(pa, "--single-thread-deterministic")) {
                 singleThreadPkg = 1;
             } else if (StrEq(pa, "--opt=size")) {
@@ -5646,7 +6394,7 @@ i32 Main() {
             pkgIn,
             pkgOut,
             pkgHdr,
-            1,
+            pkgMode,
             0,
             libModePkg,
             singleThreadPkg,

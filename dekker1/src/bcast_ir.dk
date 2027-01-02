@@ -1,0 +1,1314 @@
+//! Stage 1 16-Byte BCAST RVSDG Structured IR Schema, Wire Codec & Formatter (P5.1 / Binchkn U4).
+//!
+//! Defines the exact 16-byte `BcastNode16` record (`_Static_assert(sizeof == 16u)`),
+//! SoA RVSDG regions (`GAMMA`, `THETA`, `OMEGA_SIMD`, `PAR_NURSERY`, `STRATUM` S0..S3, `DPS`),
+//! bounded slab-backed `Dyn<Proto, @G>` dispatch tables, fail-closed `BCAST128` binary codec,
+//! and deterministic canonical textual/JSON formatters with zero dynamic heap growth.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.BcastIr;
+
+using Dekker1.Ast;
+using Dekker1.Token;
+
+// ============================================================================
+// 32 Canonical 16-Byte BCAST RVSDG Opcodes (0..31)
+// ============================================================================
+pub const u8 BcastOpHole = 0;
+
+pub const u8 BcastOpConst = 1;
+
+pub const u8 BcastOpParam = 2;
+
+pub const u8 BcastOpSymRef = 3;
+
+pub const u8 BcastOpAdd = 4;
+
+pub const u8 BcastOpSub = 5;
+
+pub const u8 BcastOpMul = 6;
+
+pub const u8 BcastOpDiv = 7;
+
+pub const u8 BcastOpFma = 8;
+
+pub const u8 BcastOpBitLogic = 9;
+
+pub const u8 BcastOpCmp = 10;
+
+pub const u8 BcastOpSelect = 11;
+
+pub const u8 BcastOpOp = 12;
+
+pub const u8 BcastOpLoadCol = 13;
+
+pub const u8 BcastOpStoreCol = 14;
+
+pub const u8 BcastOpPack = 15;
+
+pub const u8 BcastOpField = 16;
+
+pub const u8 BcastOpLinkTrapOp = 17;
+
+pub const u8 BcastOpLinkOptGet = 18;
+
+pub const u8 BcastOpLambda = 19;
+
+pub const u8 BcastOpGamma = 20;
+
+pub const u8 BcastOpTheta = 21;
+
+pub const u8 BcastOpOmegaSimd = 22;
+
+pub const u8 BcastOpStratum = 23;
+
+pub const u8 BcastOpParNursery = 24;
+
+pub const u8 BcastOpMust = 25;
+
+pub const u8 BcastOpReturn = 26;
+
+pub const u8 BcastOpContract = 27;
+
+pub const u8 BcastOpDpsWrite = 28;
+
+pub const u8 BcastOpApply = 29;
+
+pub const u8 BcastOpEffCall = 30;
+
+pub const u8 BcastOpDynDispatch = 31;
+
+// Stratum levels packed in Flags[1:0]
+pub const u8 BcastStratumS0 = 0;
+
+pub const u8 BcastStratumS1 = 1;
+
+pub const u8 BcastStratumS2 = 2;
+
+pub const u8 BcastStratumS3 = 3;
+
+// Flag bitmasks in Flags[7:4]
+pub const u8 BcastFlagPure = 16;
+
+pub const u8 BcastFlagDps = 32;
+
+pub const u8 BcastFlagSimd = 64;
+
+pub const u8 BcastFlagProvenNoTrap = 128;
+
+// Structured RVSDG sub-region kinds
+pub const u8 BcastRegFnBody = 0;
+
+pub const u8 BcastRegGammaArm = 1;
+
+pub const u8 BcastRegThetaBody = 2;
+
+pub const u8 BcastRegThetaStep = 3;
+
+pub const u8 BcastRegOmegaBody = 4;
+
+pub const u8 BcastRegStratumScope = 5;
+
+pub const u8 BcastRegParBranch = 6;
+
+pub const u8 BcastRegThetaCond = 7;
+
+// BCAST type kinds
+pub const u8 BcastTyVoid = 0;
+
+pub const u8 BcastTyBool = 1;
+
+pub const u8 BcastTyUInt = 2;
+
+pub const u8 BcastTySInt = 3;
+
+pub const u8 BcastTyFloat = 4;
+
+pub const u8 BcastTyPtr = 5;
+
+pub const u8 BcastTyStruct = 6;
+
+pub const u8 BcastTyRegion = 7;
+
+pub const u8 BcastTyId = 8;
+
+pub const u8 BcastTyLink = 9;
+
+pub const u8 BcastTyOpt = 10;
+
+pub const u8 BcastTyRes = 11;
+
+pub const u8 BcastTyDyn = 12;
+
+// BCAST constant kinds (`BcastConsts.Kind`)
+pub const u8 BcastConstInt = 0;
+
+pub const u8 BcastConstFloat = 1;
+
+pub const u8 BcastConstStr = 2;
+
+pub const u8 BcastConstBool = 3;
+
+pub const u8 BcastConstChar = 4;
+
+// Exact 16-byte packed wire/memory node record (4 nodes per 64B cache line, 0 padding)
+[Endian(Little)]
+pub wire struct BcastNode16 {
+    u8 Opcode;
+    u8 Flags;
+    u16 TypeId;
+    u32 InA;
+    u32 InB;
+    u32 InC;
+}
+
+// Summary telemetry emitted by BcastLowerModule
+pub struct BcastSummary {
+    bool Ok;
+    u32 NodeCount;
+    u32 FnCount;
+    u32 LiveFnCount;
+    u32 StrippedFnCount;
+    u32 LiveColCount;
+    u32 StrippedColCount;
+    u32 RegionCount;
+    u32 DynTableCount;
+    u32 DynCallCount;
+    u32 StratumS0Count;
+    u32 StratumS1Count;
+    u32 StratumS2Count;
+    u32 StratumS3Count;
+    u32 DpsCount;
+    u32 OmegaSimdCount;
+    u32 ErrorCount;
+}
+
+// ============================================================================
+// Public [Static] SoA BCAST RVSDG Regions (Zero Heap)
+// ============================================================================
+[Static]
+pub region BcastNodes[1_048_576] {
+    u8 Opcode;
+    u8 Flags;
+    u16 TypeId;
+    u32 InA;
+    u32 InB;
+    u32 InC;
+}
+
+[Static]
+pub region BcastFns[8_192] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 RootNode;
+    u32 BodyRegion;
+    u32 ParamFirst;
+    u32 ParamCount;
+    u16 RetTypeId;
+    u8 Stratum;
+    u8 Flags;
+    u8 Reachable;
+    u8 HasDps;
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+}
+
+[Static]
+pub region BcastRegions[131_072] {
+    u32 OwnerFn;
+    u32 ParentRegion;
+    u32 NodeFirst;
+    u32 NodeCount;
+    u32 ResultNode;
+    u8 Kind;
+    u8 Stratum;
+    u16 Aux;
+}
+
+[Static]
+pub region BcastTypes[16_384] {
+    u8 Kind;
+    u8 ElemBits;
+    u16 AlignBytes;
+    u32 ByteSize;
+    TextId Name;
+    TextId Brand;
+    u32 InnerTypeId;
+    u32 DeclSlot;
+}
+
+[Static]
+pub region BcastConsts[131_072] {
+    u8 Kind;
+    u16 TypeId;
+    u64 IntVal;
+    TextId RawSym;
+    u32 Line;
+}
+
+[Static]
+pub region BcastArgs[524_288] {
+    u32 NodeId;
+    u32 AuxTag;
+    u32 NextArg;
+}
+
+[Static]
+pub region BcastCols[8_192] {
+    u32 RegDeclSlot;
+    TextId RegName;
+    TextId ColName;
+    u32 ColIdx;
+    u32 BitIdx;
+    u16 TypeId;
+    u32 ElemBytes;
+    u8 IsLive;
+    u8 IsGhost;
+    u8 IsRead;
+    u8 IsWrite;
+    u8 IsStreamWrite;
+}
+
+[Static]
+pub region BcastDynTables[256] {
+    u32 ProtoDeclSlot;
+    TextId ProtoName;
+    TextId BrandSym;
+    u16 BrandId;
+    u32 ImplFirst;
+    u32 ImplCount;
+    u32 MethodCount;
+    u8 IsBckLink;
+    u8 Valid;
+}
+
+[Static]
+pub region BcastDynImpls[2_048] {
+    u32 TableId;
+    u16 ImplTag;
+    u32 ImplRegSlot;
+    TextId ImplRegName;
+    u32 MethodIdx;
+    TextId MethodName;
+    u32 TargetDeclSlot;
+    u32 TargetBcastFn;
+}
+
+[Static]
+pub region BcastDynCalls[4_096] {
+    u32 TableId;
+    u32 MethodIdx;
+    u32 HandleNode;
+    u32 ArgFirst;
+    u32 ArgCount;
+    u32 Line;
+}
+
+// ============================================================================
+// Pure Flag, Name & Safe Buffer Helpers
+// ============================================================================
+pub u8 BcastPackFlags(
+    u8 stratum,
+    u8 paramMode,
+    bool isPure,
+    bool isDps,
+    bool isSimd,
+    bool provenNoTrap,
+) {
+    u32 bits = stratum.ProvenTo<u32>() & 3;
+    u32 pmRaw = paramMode.ProvenTo<u32>();
+    if (pmRaw > 3) {
+        pmRaw = 3;
+    }
+    u32 pm = pmRaw * 4;
+    bits = bits | pm;
+    if (isPure) {
+        bits = bits | 16;
+    }
+    if (isDps) {
+        bits = bits | 32;
+    }
+    if (isSimd) {
+        bits = bits | 64;
+    }
+    if (provenNoTrap) {
+        bits = bits | 128;
+    }
+    return bits.ClampTo<u8>();
+}
+
+pub u8 BcastFlagStratum(u8 flags) {
+    return (flags.ProvenTo<u32>() & 3).ClampTo<u8>();
+}
+
+pub u8 BcastFlagParamMode(u8 flags) {
+    return ((flags.ProvenTo<u32>() / 4) & 3).ClampTo<u8>();
+}
+
+pub bool BcastFlagIsPure(u8 flags) {
+    return (flags.ProvenTo<u32>() & 16) != 0;
+}
+
+pub bool BcastFlagIsDps(u8 flags) {
+    return (flags.ProvenTo<u32>() & 32) != 0;
+}
+
+pub bool BcastFlagIsSimd(u8 flags) {
+    return (flags.ProvenTo<u32>() & 64) != 0;
+}
+
+pub bool BcastFlagProvenNoTrap(u8 flags) {
+    return (flags.ProvenTo<u32>() & 128) != 0;
+}
+
+pub str BcastOpName(u8 op) {
+    switch (op) {
+        case 0: {
+            return "HOLE";
+        }
+        case 1: {
+            return "CONST";
+        }
+        case 2: {
+            return "PARAM";
+        }
+        case 3: {
+            return "SYM_REF";
+        }
+        case 4: {
+            return "ADD";
+        }
+        case 5: {
+            return "SUB";
+        }
+        case 6: {
+            return "MUL";
+        }
+        case 7: {
+            return "DIV";
+        }
+        case 8: {
+            return "FMA";
+        }
+        case 9: {
+            return "BIT_LOGIC";
+        }
+        case 10: {
+            return "CMP";
+        }
+        case 11: {
+            return "SELECT";
+        }
+        case 12: {
+            return "OP";
+        }
+        case 13: {
+            return "LOAD_COL";
+        }
+        case 14: {
+            return "STORE_COL";
+        }
+        case 15: {
+            return "PACK";
+        }
+        case 16: {
+            return "FIELD";
+        }
+        case 17: {
+            return "LINK_TRAP_OP";
+        }
+        case 18: {
+            return "LINK_OPT_GET";
+        }
+        case 19: {
+            return "LAMBDA";
+        }
+        case 20: {
+            return "GAMMA";
+        }
+        case 21: {
+            return "THETA";
+        }
+        case 22: {
+            return "OMEGA_SIMD";
+        }
+        case 23: {
+            return "STRATUM";
+        }
+        case 24: {
+            return "PAR_NURSERY";
+        }
+        case 25: {
+            return "MUST";
+        }
+        case 26: {
+            return "RETURN";
+        }
+        case 27: {
+            return "CONTRACT";
+        }
+        case 28: {
+            return "DPS_WRITE";
+        }
+        case 29: {
+            return "APPLY";
+        }
+        case 30: {
+            return "EFF_CALL";
+        }
+        case 31: {
+            return "DYN_DISPATCH";
+        }
+        default: {
+            return "UNKNOWN";
+        }
+    }
+}
+
+pub str BcastStratumName(u8 s) {
+    if (s == 0) {
+        return "S0";
+    }
+    if (s == 1) {
+        return "S1";
+    }
+    if (s == 2) {
+        return "S2";
+    }
+    return "S3";
+}
+
+pub str BcastRegionKindName(u8 k) {
+    if (k == 0) {
+        return "FN_BODY";
+    }
+    if (k == 1) {
+        return "GAMMA_ARM";
+    }
+    if (k == 2) {
+        return "THETA_BODY";
+    }
+    if (k == 3) {
+        return "THETA_STEP";
+    }
+    if (k == 4) {
+        return "OMEGA_BODY";
+    }
+    if (k == 5) {
+        return "STRATUM_SCOPE";
+    }
+    if (k == 7) {
+        return "THETA_COND";
+    }
+    return "PAR_BRANCH";
+}
+
+pub str BcastTypeKindName(u8 k) {
+    switch (k) {
+        case 0: {
+            return "void";
+        }
+        case 1: {
+            return "bool";
+        }
+        case 2: {
+            return "uint";
+        }
+        case 3: {
+            return "sint";
+        }
+        case 4: {
+            return "float";
+        }
+        case 5: {
+            return "ptr";
+        }
+        case 6: {
+            return "struct";
+        }
+        case 7: {
+            return "region";
+        }
+        case 8: {
+            return "id";
+        }
+        case 9: {
+            return "link";
+        }
+        case 10: {
+            return "opt";
+        }
+        case 11: {
+            return "res";
+        }
+        case 12: {
+            return "dyn";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+pub BcastNode16 BcastReadNode16(in BcastNodes nodes, u32 nodeIdx) {
+    if (nodes.TryGetAt(nodeIdx, out var n)) {
+        return BcastNode16 {
+            Opcode = n.Opcode,
+            Flags = n.Flags,
+            TypeId = n.TypeId,
+            InA = n.InA,
+            InB = n.InB,
+            InC = n.InC,
+        };
+    }
+    return BcastNode16 { Opcode = 0, Flags = 0, TypeId = 0, InA = 0, InB = 0, InC = 0 };
+}
+
+pub u32 BcastPushNode(BcastNodes nodes, u8 op, u8 flags, u16 typeId, u32 inA, u32 inB, u32 inC) {
+    if (nodes.LiveCount >= 1_048_576) {
+        return u32.MaxValue;
+    }
+    var nid = nodes.Spawn();
+    if (nodes.TryGet(nid, out var n)) {
+        n.Opcode = op;
+        n.Flags = flags;
+        n.TypeId = typeId;
+        n.InA = inA;
+        n.InB = inB;
+        n.InC = inC;
+        return nid.Slot;
+    }
+    return u32.MaxValue;
+}
+
+bool BcirPushByte(Arena dst, u8 b) {
+    if (AddU32(dst.UsedBytes, 1) >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(b);
+    return true;
+}
+
+bool BcirPushStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool BcirPushU64(Arena dst, u64 v) {
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) <= 24) {
+        return false;
+    }
+    dst.AppendU64(v);
+    return true;
+}
+
+bool BcirPushU32(Arena dst, u32 v) {
+    return BcirPushU64(dst, v.ProvenTo<u64>());
+}
+
+bool BcirPushLe16(Arena dst, u16 v) {
+    u32 u = v.ProvenTo<u32>();
+    if (!BcirPushByte(dst, (u & 255).ClampTo<u8>())) {
+        return false;
+    }
+    return BcirPushByte(dst, ((u / 256) & 255).ClampTo<u8>());
+}
+
+bool BcirPushLe32(Arena dst, u32 v) {
+    if (!BcirPushByte(dst, (v & 255).ClampTo<u8>())) {
+        return false;
+    }
+    if (!BcirPushByte(dst, ((v / 256) & 255).ClampTo<u8>())) {
+        return false;
+    }
+    if (!BcirPushByte(dst, ((v / 65_536) & 255).ClampTo<u8>())) {
+        return false;
+    }
+    return BcirPushByte(dst, ((v / 16_777_216) & 255).ClampTo<u8>());
+}
+
+u16 BcirReadLe16(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>();
+    return AddU32(b0, b1 * 256).ClampTo<u16>();
+}
+
+u32 BcirReadLe32(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>();
+    u32 b2 = buf.ByteAt(AddU32(off, 2)).ProvenTo<u32>();
+    u32 b3 = buf.ByteAt(AddU32(off, 3)).ProvenTo<u32>();
+    u32 lo = AddU32(b0, b1 * 256);
+    u32 hi = AddU32(b2 * 65_536, b3 * 16_777_216);
+    return AddU32(lo, hi);
+}
+
+// ============================================================================
+// Fail-Closed Exact 16-Byte Binary Codec ("BCAST128" + ver:u32 + count:u32 + N*16B)
+// ============================================================================
+pub bool BcastEncodeBinary(in BcastNodes nodes, Arena outBuf) {
+    outBuf.Reset();
+    u32 count = nodes.LiveCount;
+    if (count > 1_048_576) {
+        return false;
+    }
+    u64 need = 16 + count.ProvenTo<u64>() * 16;
+    if (need >= outBuf.CapacityBytes.ProvenTo<u64>()) {
+        return false;
+    }
+
+    // 8-byte magic "BCAST128"
+    if (!BcirPushStr(outBuf, "BCAST128")) {
+        return false;
+    }
+
+    // version = 1, nodeCount = count (16-byte header total)
+    if (!BcirPushLe32(outBuf, 1) || !BcirPushLe32(outBuf, count)) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < count) {
+        var n16 = BcastReadNode16(nodes, i);
+        if (!BcirPushByte(outBuf, n16.Opcode)) {
+            return false;
+        }
+        if (!BcirPushByte(outBuf, n16.Flags)) {
+            return false;
+        }
+        if (!BcirPushLe16(outBuf, n16.TypeId)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InA)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InB)) {
+            return false;
+        }
+        if (!BcirPushLe32(outBuf, n16.InC)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub bool BcastDecodeBinary(in Arena inBuf, BcastNodes outNodes) {
+    u32 len = inBuf.UsedBytes;
+    if (len < 16) {
+        return false;
+    }
+
+    // Verify exact magic "BCAST128" (66,67,65,83,84,49,50,56)
+    if (
+        inBuf.ByteAt(0) != 66
+        || inBuf.ByteAt(1) != 67
+        || inBuf.ByteAt(2) != 65
+        || inBuf.ByteAt(3) != 83
+        || inBuf.ByteAt(4) != 84
+        || inBuf.ByteAt(5) != 49
+        || inBuf.ByteAt(6) != 50
+        || inBuf.ByteAt(7) != 56
+    ) {
+        return false;
+    }
+    u32 ver = BcirReadLe32(inBuf, 8);
+    if (ver != 1) {
+        return false;
+    }
+    u32 count = BcirReadLe32(inBuf, 12);
+    if (count > 1_048_576) {
+        return false;
+    }
+    if (outNodes.LiveCount > 1_048_576 || count > SubU32(1_048_576, outNodes.LiveCount)) {
+        return false;
+    }
+    u64 expectedLen = 16 + count.ProvenTo<u64>() * 16;
+    if (len.ProvenTo<u64>() != expectedLen) {
+        return false;
+    }
+    u32 i = 0;
+    u32 off = 16;
+    while (i < count) {
+        if (AddU32(off, 16) > len) {
+            return false;
+        }
+        u8 op = inBuf.ByteAt(off);
+        if (op > 31) {
+            return false;
+        }
+        u8 fl = inBuf.ByteAt(AddU32(off, 1));
+        u16 ty = BcirReadLe16(inBuf, AddU32(off, 2));
+        u32 a = BcirReadLe32(inBuf, AddU32(off, 4));
+        u32 b = BcirReadLe32(inBuf, AddU32(off, 8));
+        u32 c = BcirReadLe32(inBuf, AddU32(off, 12));
+        if (BcastPushNode(outNodes, op, fl, ty, a, b, c) == u32.MaxValue) {
+            return false;
+        }
+        off = AddU32(off, 16);
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// ============================================================================
+// Canonical Deterministic Textual & JSON Formatters
+// ============================================================================
+bool BcirPushJsonEsc(Arena dst, str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return true;
+    }
+    if (len >= 4_096) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        if (ch == 34) {
+            if (!BcirPushStr(dst, "\\\"")) {
+                return false;
+            }
+        } else if (ch == 92) {
+            if (!BcirPushStr(dst, "\\\\")) {
+                return false;
+            }
+        } else if (ch == 10) {
+            if (!BcirPushStr(dst, "\\n")) {
+                return false;
+            }
+        } else if (ch == 13) {
+            if (!BcirPushStr(dst, "\\r")) {
+                return false;
+            }
+        } else if (ch == 9) {
+            if (!BcirPushStr(dst, "\\t")) {
+                return false;
+            }
+        } else if (ch >= 32) {
+            if (!BcirPushByte(dst, ch)) {
+                return false;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub bool BcastFormatText(
+    in BcastNodes nodes,
+    in BcastFns fns,
+    in BcastRegions regions,
+    in BcastTypes types,
+    in BcastConsts consts,
+    in BcastArgs bArgs,
+    in BcastCols cols,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in Text text,
+    Arena outBuf,
+) {
+    outBuf.Reset();
+    if (!BcirPushStr(outBuf, "; BCAST128 RVSDG v1 (16-byte nodes)\n")) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, "; nodes=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, nodes.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " fns=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, fns.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " regions=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, regions.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " types=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, types.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " consts=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, consts.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " args=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, bArgs.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " cols=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, cols.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, " dyn_tables=")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, dynTables.LiveCount)) {
+        return false;
+    }
+    if (!BcirPushByte(outBuf, 10)) {
+        return false;
+    }
+
+    // Emit live columns summary
+    u32 ci = 0;
+    while (ci < cols.LiveCount) {
+        if (cols.TryGetAt(ci, out var col)) {
+            if (col.IsLive != 0 && col.IsGhost == 0) {
+                if (!BcirPushStr(outBuf, "col %c")) {
+                    return false;
+                }
+                if (!BcirPushU32(outBuf, ci)) {
+                    return false;
+                }
+                if (!BcirPushByte(outBuf, 32)) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, text.Get(col.RegName))) {
+                    return false;
+                }
+                if (!BcirPushByte(outBuf, 46)) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, text.Get(col.ColName))) {
+                    return false;
+                }
+                if (col.IsStreamWrite != 0) {
+                    if (!BcirPushStr(outBuf, " [stream_nt]")) {
+                        return false;
+                    }
+                }
+                if (!BcirPushByte(outBuf, 10)) {
+                    return false;
+                }
+            }
+        }
+        ci = AddU32(ci, 1);
+    }
+
+    // Emit bounded Dyn<Proto, @G> dispatch tables
+    u32 di = 0;
+    while (di < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(di, out var dt)) {
+            if (!BcirPushStr(outBuf, "dyn_table #")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, di)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, " Dyn<")) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, text.Get(dt.ProtoName))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, ", @")) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, text.Get(dt.BrandSym))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, "> impls=")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.ImplCount)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, " methods=")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.MethodCount)) {
+                return false;
+            }
+            if (!BcirPushByte(outBuf, 10)) {
+                return false;
+            }
+            u32 ii = 0;
+            while (ii < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ii, out var imp)) {
+                    if (imp.TableId == di) {
+                        if (!BcirPushStr(outBuf, "  tag ")) {
+                            return false;
+                        }
+                        u16 tagVal = imp.ImplTag;
+                        if (!BcirPushU32(outBuf, tagVal.ProvenTo<u32>())) {
+                            return false;
+                        }
+                        if (!BcirPushStr(outBuf, ": ")) {
+                            return false;
+                        }
+                        if (!BcirPushStr(outBuf, text.Get(imp.ImplRegName))) {
+                            return false;
+                        }
+                        if (!BcirPushByte(outBuf, 46)) {
+                            return false;
+                        }
+                        if (!BcirPushStr(outBuf, text.Get(imp.MethodName))) {
+                            return false;
+                        }
+                        if (!BcirPushStr(outBuf, " -> fn#")) {
+                            return false;
+                        }
+                        if (!BcirPushU32(outBuf, imp.TargetBcastFn)) {
+                            return false;
+                        }
+                        if (!BcirPushByte(outBuf, 10)) {
+                            return false;
+                        }
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Emit live functions and their RVSDG nodes
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var f)) {
+            if (f.Reachable != 0) {
+                if (!BcirPushStr(outBuf, "\nfn @")) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, text.Get(f.Name))) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, " [")) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, BcastStratumName(f.Stratum))) {
+                    return false;
+                }
+                if (f.HasDps != 0) {
+                    if (!BcirPushStr(outBuf, ", DPS")) {
+                        return false;
+                    }
+                }
+                if (!BcirPushStr(outBuf, "] root=n")) {
+                    return false;
+                }
+                if (!BcirPushU32(outBuf, f.RootNode)) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, " body=r")) {
+                    return false;
+                }
+                if (!BcirPushU32(outBuf, f.BodyRegion)) {
+                    return false;
+                }
+                if (!BcirPushStr(outBuf, " {\n")) {
+                    return false;
+                }
+                u32 ri = 0;
+                while (ri < regions.LiveCount) {
+                    if (regions.TryGetAt(ri, out var reg)) {
+                        if (reg.OwnerFn == fi) {
+                            if (!BcirPushStr(outBuf, "  region r")) {
+                                return false;
+                            }
+                            if (!BcirPushU32(outBuf, ri)) {
+                                return false;
+                            }
+                            if (!BcirPushByte(outBuf, 32)) {
+                                return false;
+                            }
+                            if (!BcirPushStr(outBuf, BcastRegionKindName(reg.Kind))) {
+                                return false;
+                            }
+                            if (!BcirPushStr(outBuf, " [")) {
+                                return false;
+                            }
+                            if (!BcirPushStr(outBuf, BcastStratumName(reg.Stratum))) {
+                                return false;
+                            }
+                            if (!BcirPushStr(outBuf, "] nodes=")) {
+                                return false;
+                            }
+                            if (!BcirPushU32(outBuf, reg.NodeCount)) {
+                                return false;
+                            }
+                            if (!BcirPushStr(outBuf, ":\n")) {
+                                return false;
+                            }
+                            u32 ni = 0;
+                            while (ni < reg.NodeCount) {
+                                u32 nid = AddU32(reg.NodeFirst, ni);
+                                var n16 = BcastReadNode16(nodes, nid);
+                                if (!BcirPushStr(outBuf, "    n")) {
+                                    return false;
+                                }
+                                if (!BcirPushU32(outBuf, nid)) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, " = ")) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, BcastOpName(n16.Opcode))) {
+                                    return false;
+                                }
+                                if (!BcirPushByte(outBuf, 46)) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(
+                                    outBuf,
+                                    BcastStratumName(BcastFlagStratum(n16.Flags)),
+                                )) {
+                                    return false;
+                                }
+                                if (BcastFlagIsDps(n16.Flags)) {
+                                    if (!BcirPushStr(outBuf, ".dps")) {
+                                        return false;
+                                    }
+                                }
+                                if (BcastFlagIsSimd(n16.Flags)) {
+                                    if (!BcirPushStr(outBuf, ".simd")) {
+                                        return false;
+                                    }
+                                }
+                                if (BcastFlagProvenNoTrap(n16.Flags)) {
+                                    if (!BcirPushStr(outBuf, ".notrap")) {
+                                        return false;
+                                    }
+                                }
+                                if (!BcirPushStr(outBuf, " t")) {
+                                    return false;
+                                }
+                                if (!BcirPushU32(outBuf, n16.TypeId.ProvenTo<u32>())) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, " (")) {
+                                    return false;
+                                }
+                                if (!BcirPushU32(outBuf, n16.InA)) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, ", ")) {
+                                    return false;
+                                }
+                                if (!BcirPushU32(outBuf, n16.InB)) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, ", ")) {
+                                    return false;
+                                }
+                                if (!BcirPushU32(outBuf, n16.InC)) {
+                                    return false;
+                                }
+                                if (!BcirPushStr(outBuf, ")\n")) {
+                                    return false;
+                                }
+                                ni = AddU32(ni, 1);
+                            }
+                        }
+                    }
+                    ri = AddU32(ri, 1);
+                }
+                if (!BcirPushStr(outBuf, "}\n")) {
+                    return false;
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return true;
+}
+
+pub bool BcastFormatSummaryJson(
+    BcastSummary sum,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    in Text text,
+    Arena outBuf,
+) {
+    if (!BcirPushStr(outBuf, "{\"ok\":")) {
+        return false;
+    }
+    if (sum.Ok) {
+        if (!BcirPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!BcirPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!BcirPushStr(outBuf, ",\"node_size_bytes\":16,\"nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.NodeCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.FnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"live_fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.LiveFnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"stripped_fns\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StrippedFnCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"live_cols\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.LiveColCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"stripped_cols\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StrippedColCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"regions\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.RegionCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"strata\":{\"S0\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS0Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S1\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS1Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S2\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS2Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"S3\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.StratumS3Count)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, "},\"dps_nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.DpsCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"omega_simd_nodes\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.OmegaSimdCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"dyn_tables\":[")) {
+        return false;
+    }
+    u32 ti = 0;
+    while (ti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (ti > 0) {
+                if (!BcirPushByte(outBuf, 44)) {
+                    return false;
+                }
+            }
+            if (!BcirPushStr(outBuf, "{\"proto\":\"")) {
+                return false;
+            }
+            if (!BcirPushJsonEsc(outBuf, text.Get(dt.ProtoName))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, "\",\"brand\":\"")) {
+                return false;
+            }
+            if (!BcirPushJsonEsc(outBuf, text.Get(dt.BrandSym))) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, "\",\"impl_count\":")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.ImplCount)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, ",\"method_count\":")) {
+                return false;
+            }
+            if (!BcirPushU32(outBuf, dt.MethodCount)) {
+                return false;
+            }
+            if (!BcirPushStr(outBuf, ",\"impl_slots\":")) {
+                return false;
+            }
+            u32 cnt = 0;
+            u32 ii = 0;
+            while (ii < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ii, out var imp)) {
+                    if (imp.TableId == ti) {
+                        cnt = AddU32(cnt, 1);
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+            if (!BcirPushU32(outBuf, cnt)) {
+                return false;
+            }
+            if (!BcirPushByte(outBuf, 125)) {
+                return false;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    if (!BcirPushStr(outBuf, "],\"dyn_calls\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.DynCallCount)) {
+        return false;
+    }
+    if (!BcirPushStr(outBuf, ",\"errors\":")) {
+        return false;
+    }
+    if (!BcirPushU32(outBuf, sum.ErrorCount)) {
+        return false;
+    }
+    return BcirPushByte(outBuf, 125);
+}
+
+claim "DEKKER1-BCAST-01: Stage 1 16-byte BCAST RVSDG IR is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.BcastIr, Deterministic && NoDynamicGrowth);
+}

@@ -1,0 +1,1317 @@
+//! Stage 1 Flat SoA SSA Low-Level IR Schema & Canonical Formatter (P5.1 / R047 / R049 / P07).
+//!
+//! Defines target-independent flat SoA SSA regions (`LirFns`, `LirBlocks`, `LirInsts`,
+//! `LirOps`, `LirPhis`, `LirPhiArgs`, `LirVRegs`, `LirCols`, `LirDynTables`, `LirDynImpls`,
+//! `LirPreds`, `LirSuccs`, `LirConsts`) consumed by `P5.2` `opt.dk`, `P5.3` `regalloc.dk`,
+//! and `P5.4`–`P5.7` native Tier-1 backends with zero dynamic heap growth.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.LirIr;
+
+using Dekker1.Ast;
+using Dekker1.BcastIr;
+using Dekker1.Token;
+
+// ============================================================================
+// LIR Scalar / Handle Types (0..8)
+// ============================================================================
+pub const u8 LirTyVoid = 0;
+
+pub const u8 LirTyI8 = 1;
+
+pub const u8 LirTyI16 = 2;
+
+pub const u8 LirTyI32 = 3;
+
+pub const u8 LirTyI64 = 4;
+
+pub const u8 LirTyF32 = 5;
+
+pub const u8 LirTyF64 = 6;
+
+pub const u8 LirTyPtr = 7;
+
+pub const u8 LirTyDynHandle = 8;
+
+// ============================================================================
+// 69 Canonical SSA LIR Opcodes (1..69)
+// ============================================================================
+// Constants & SSA values (1..6)
+pub const u8 LirOpConstInt = 1;
+
+pub const u8 LirOpConstF32 = 2;
+
+pub const u8 LirOpConstF64 = 3;
+
+pub const u8 LirOpConstStr = 4;
+
+pub const u8 LirOpCopy = 5;
+
+pub const u8 LirOpParam = 6;
+
+// Unchecked Integer ALU (7..13)
+pub const u8 LirOpAdd = 7;
+
+pub const u8 LirOpSub = 8;
+
+pub const u8 LirOpMul = 9;
+
+pub const u8 LirOpSDiv = 10;
+
+pub const u8 LirOpUDiv = 11;
+
+pub const u8 LirOpSRem = 12;
+
+pub const u8 LirOpURem = 13;
+
+// Checked Law-8 Integer ALU (14..21; elided to unchecked when BCAST ProvenNoTrap=1)
+pub const u8 LirOpAddTrap = 14;
+
+pub const u8 LirOpSubTrap = 15;
+
+pub const u8 LirOpMulTrap = 16;
+
+pub const u8 LirOpSDivTrap = 17;
+
+pub const u8 LirOpUDivTrap = 18;
+
+pub const u8 LirOpSRemTrap = 19;
+
+pub const u8 LirOpURemTrap = 20;
+
+pub const u8 LirOpShlTrap = 21;
+
+// Bitwise & Shifts (22..30)
+pub const u8 LirOpAnd = 22;
+
+pub const u8 LirOpOr = 23;
+
+pub const u8 LirOpXor = 24;
+
+pub const u8 LirOpNot = 25;
+
+pub const u8 LirOpShl = 26;
+
+pub const u8 LirOpLShr = 27;
+
+pub const u8 LirOpAShr = 28;
+
+pub const u8 LirOpNeg = 29;
+
+pub const u8 LirOpBExtr = 30;
+
+// Floating-Point ALU (31..35)
+pub const u8 LirOpFAdd = 31;
+
+pub const u8 LirOpFSub = 32;
+
+pub const u8 LirOpFMul = 33;
+
+pub const u8 LirOpFDiv = 34;
+
+pub const u8 LirOpFNeg = 35;
+
+// Conversions (36..40)
+pub const u8 LirOpZExt = 36;
+
+pub const u8 LirOpSExt = 37;
+
+pub const u8 LirOpTrunc = 38;
+
+pub const u8 LirOpIntToFloat = 39;
+
+pub const u8 LirOpFloatToInt = 40;
+
+// Comparisons & Branchless Select (41..51)
+pub const u8 LirOpICmpEq = 41;
+
+pub const u8 LirOpICmpNe = 42;
+
+pub const u8 LirOpICmpSLt = 43;
+
+pub const u8 LirOpICmpSLe = 44;
+
+pub const u8 LirOpICmpULt = 45;
+
+pub const u8 LirOpICmpULe = 46;
+
+pub const u8 LirOpFCmpEq = 47;
+
+pub const u8 LirOpFCmpNe = 48;
+
+pub const u8 LirOpFCmpLt = 49;
+
+pub const u8 LirOpFCmpLe = 50;
+
+pub const u8 LirOpSelect = 51;
+
+// Memory, SoA Columns, DPS & S0 Scratch (52..61)
+pub const u8 LirOpStackAlloc = 52;
+
+pub const u8 LirOpLoad = 53;
+
+pub const u8 LirOpStore = 54;
+
+pub const u8 LirOpStoreNt = 55;
+
+pub const u8 LirOpLoadCol = 56;
+
+pub const u8 LirOpStoreCol = 57;
+
+pub const u8 LirOpStoreColNt = 58;
+
+pub const u8 LirOpDpsWrite = 59;
+
+pub const u8 LirOpScratchMark = 60;
+
+pub const u8 LirOpScratchRewind = 61;
+
+// Control Flow, Calls & Bounded Dyn Dispatch (62..69)
+pub const u8 LirOpBr = 62;
+
+pub const u8 LirOpCondBr = 63;
+
+pub const u8 LirOpSwitch = 64;
+
+pub const u8 LirOpCall = 65;
+
+pub const u8 LirOpCallReg = 66;
+
+pub const u8 LirOpDynDispatch = 67;
+
+pub const u8 LirOpRet = 68;
+
+pub const u8 LirOpTrap = 69;
+
+// Instruction Flags
+pub const u8 LirIflagProvenNoTrap = 1;
+
+pub const u8 LirIflagSimd = 2;
+
+pub const u8 LirIflagDps = 4;
+
+pub const u8 LirIflagStreamNt = 8;
+
+pub const u8 LirIflagSecret = 16;
+
+// Function ABI Kinds
+pub const u8 LirAbiDefault = 0;
+
+pub const u8 LirAbiRegCall = 1;
+
+pub const u8 LirAbiC = 2;
+
+// VReg Definition Kinds
+pub const u8 LirDefParam = 0;
+
+pub const u8 LirDefInst = 1;
+
+pub const u8 LirDefPhi = 2;
+
+// Summary returned by LirLowerFromBcast
+pub struct LirSummary {
+    bool Ok;
+    u32 FnCount;
+    u32 BlockCount;
+    u32 InstCount;
+    u32 PhiCount;
+    u32 VRegCount;
+    u32 LiveColCount;
+    u32 StrippedFnCount;
+    u32 StrippedColCount;
+    u32 DynTableCount;
+    u32 ElidedTrapCount;
+    u32 StreamStoreCount;
+    u32 ErrorCount;
+}
+
+// Fail-closed report returned by LirVerifyModule
+pub struct LirVerifyReport {
+    bool Ok;
+    u32 ErrorCount;
+    u32 CheckedFns;
+    u32 CheckedBlocks;
+    u32 CheckedInsts;
+    u32 CheckedPhis;
+    u32 CheckedVRegs;
+    u32 CheckedDynTables;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u32 FirstErrBlock;
+    u32 FirstErrInst;
+}
+
+// ============================================================================
+// Public [Static] Flat SoA SSA LIR Regions (Zero Heap)
+// ============================================================================
+[Static]
+pub region LirFns[8_192] {
+    u32 DeclSlot;
+    TextId Name;
+    u32 BlockFirst;
+    u32 BlockCount;
+    u32 ParamFirst;
+    u32 ParamCount;
+    u32 VRegFirst;
+    u32 VRegCount;
+    u8 RetTy;
+    u32 FrameBytes;
+    u8 Stratum;
+    u8 Flags;
+    u8 AbiKind;
+    u8 Reachable;
+    u64 ReadMask;
+    u64 WriteMask;
+    u64 LayoutMask;
+}
+
+[Static]
+pub region LirBlocks[262_144] {
+    u32 FnId;
+    u32 LocalIdx;
+    u32 InstFirst;
+    u32 InstCount;
+    u32 PhiFirst;
+    u32 PhiCount;
+    u32 PredFirst;
+    u32 PredCount;
+    u32 SuccFirst;
+    u32 SuccCount;
+    u32 LoopDepth;
+    u8 Stratum;
+    u32 IdomBlock;
+    u8 Sealed;
+}
+
+[Static]
+pub region LirInsts[2_097_152] {
+    u32 BlockId;
+    u8 Op;
+    u8 Ty;
+    u32 DstVReg;
+    u32 SrcA;
+    u32 SrcB;
+    u32 Extra;
+    u32 OpFirst;
+    u32 OpCount;
+    u8 Stratum;
+    u8 Flags;
+    u32 Line;
+    u8 PhysReg;
+    i32 SpillOff;
+}
+
+// Multi-operand pool (Kind: 0=VReg, 1=BlockId, 2=Imm/Tag)
+[Static]
+pub region LirOps[1_048_576] {
+    u32 VRegOrVal;
+    u32 AuxBlockOrTag;
+    u8 Kind;
+}
+
+[Static]
+pub region LirPhis[131_072] {
+    u32 BlockId;
+    u32 DstVReg;
+    u8 Ty;
+    u32 ArgFirst;
+    u32 ArgCount;
+    u8 Stratum;
+}
+
+[Static]
+pub region LirPhiArgs[262_144] {
+    u32 PhiId;
+    u32 PredBlockId;
+    u32 ValVReg;
+}
+
+[Static]
+pub region LirVRegs[2_097_152] {
+    u32 FnId;
+    u8 Ty;
+    u32 DefBlock;
+    u32 DefIdx;
+    u8 DefKind;
+    u8 Stratum;
+    u32 UseCount;
+    u32 LiveStart;
+    u32 LiveEnd;
+    u8 PhysReg;
+}
+
+[Static]
+pub region LirCols[8_192] {
+    u32 RegDeclSlot;
+    TextId RegName;
+    TextId ColName;
+    u32 ColIdx;
+    u32 BitIdx;
+    u8 ElemTy;
+    u32 ElemBytes;
+    u8 IsLive;
+    u8 IsGhost;
+    u8 IsRead;
+    u8 IsWrite;
+    u8 IsStreamWrite;
+}
+
+[Static]
+pub region LirDynTables[256] {
+    u32 ProtoDeclSlot;
+    TextId ProtoName;
+    TextId BrandSym;
+    u16 BrandId;
+    u32 ImplFirst;
+    u32 ImplCount;
+    u32 MethodCount;
+    u8 IsBckLink;
+}
+
+[Static]
+pub region LirDynImpls[2_048] {
+    u32 TableId;
+    u16 ImplTag;
+    u32 ImplRegSlot;
+    TextId ImplRegName;
+    u32 MethodIdx;
+    TextId MethodName;
+    u32 TargetLirFn;
+}
+
+[Static]
+pub region LirPreds[262_144] {
+    u32 BlockId;
+}
+
+[Static]
+pub region LirSuccs[262_144] {
+    u32 BlockId;
+}
+
+[Static]
+pub region LirConsts[131_072] {
+    u8 Kind;
+    u64 IntVal;
+    TextId Sym;
+    u8 Ty;
+}
+
+// ============================================================================
+// Pure Type, Opcode & Safe Formatter Helpers
+// ============================================================================
+pub str LirTypeName(u8 ty) {
+    switch (ty) {
+        case 0: {
+            return "void";
+        }
+        case 1: {
+            return "i8";
+        }
+        case 2: {
+            return "i16";
+        }
+        case 3: {
+            return "i32";
+        }
+        case 4: {
+            return "i64";
+        }
+        case 5: {
+            return "f32";
+        }
+        case 6: {
+            return "f64";
+        }
+        case 7: {
+            return "ptr";
+        }
+        case 8: {
+            return "dyn";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+pub u8 LirTypeFromBcastKind(u8 bcastKind, u8 elemBits) {
+    if (bcastKind == 0) {
+        return 0;
+    }
+    if (bcastKind == 1) {
+        return 1;
+    }
+    if (bcastKind == 2 || bcastKind == 3) {
+        if (elemBits <= 8) {
+            return 1;
+        }
+        if (elemBits <= 16) {
+            return 2;
+        }
+        if (elemBits <= 32) {
+            return 3;
+        }
+        return 4;
+    }
+    if (bcastKind == 4) {
+        if (elemBits <= 32) {
+            return 5;
+        }
+        return 6;
+    }
+    if (bcastKind == 8) {
+        return 3;
+    }
+    if (bcastKind == 12) {
+        return 8;
+    }
+    return 7;
+}
+
+pub bool LirOpIsTerminator(u8 op) {
+    return op == 62 || op == 63 || op == 64 || op == 68 || op == 69;
+}
+
+pub bool LirOpHasResult(u8 op) {
+    if (LirOpIsTerminator(op)) {
+        return false;
+    }
+    if (op == 54 || op == 55 || op == 57 || op == 58 || op == 59 || op == 61) {
+        return false;
+    }
+    return true;
+}
+
+pub str LirOpName(u8 op) {
+    switch (op) {
+        case 1: {
+            return "const.i";
+        }
+        case 2: {
+            return "const.f32";
+        }
+        case 3: {
+            return "const.f64";
+        }
+        case 4: {
+            return "const.str";
+        }
+        case 5: {
+            return "copy";
+        }
+        case 6: {
+            return "param";
+        }
+        case 7: {
+            return "add";
+        }
+        case 8: {
+            return "sub";
+        }
+        case 9: {
+            return "mul";
+        }
+        case 10: {
+            return "sdiv";
+        }
+        case 11: {
+            return "udiv";
+        }
+        case 12: {
+            return "srem";
+        }
+        case 13: {
+            return "urem";
+        }
+        case 14: {
+            return "add.trap";
+        }
+        case 15: {
+            return "sub.trap";
+        }
+        case 16: {
+            return "mul.trap";
+        }
+        case 17: {
+            return "sdiv.trap";
+        }
+        case 18: {
+            return "udiv.trap";
+        }
+        case 19: {
+            return "srem.trap";
+        }
+        case 20: {
+            return "urem.trap";
+        }
+        case 21: {
+            return "shl.trap";
+        }
+        case 22: {
+            return "and";
+        }
+        case 23: {
+            return "or";
+        }
+        case 24: {
+            return "xor";
+        }
+        case 25: {
+            return "not";
+        }
+        case 26: {
+            return "shl";
+        }
+        case 27: {
+            return "lshr";
+        }
+        case 28: {
+            return "ashr";
+        }
+        case 29: {
+            return "neg";
+        }
+        case 30: {
+            return "bextr";
+        }
+        case 31: {
+            return "fadd";
+        }
+        case 32: {
+            return "fsub";
+        }
+        case 33: {
+            return "fmul";
+        }
+        case 34: {
+            return "fdiv";
+        }
+        case 35: {
+            return "fneg";
+        }
+        case 36: {
+            return "zext";
+        }
+        case 37: {
+            return "sext";
+        }
+        case 38: {
+            return "trunc";
+        }
+        case 39: {
+            return "itof";
+        }
+        case 40: {
+            return "ftoi";
+        }
+        case 41: {
+            return "icmp.eq";
+        }
+        case 42: {
+            return "icmp.ne";
+        }
+        case 43: {
+            return "icmp.slt";
+        }
+        case 44: {
+            return "icmp.sle";
+        }
+        case 45: {
+            return "icmp.ult";
+        }
+        case 46: {
+            return "icmp.ule";
+        }
+        case 47: {
+            return "fcmp.eq";
+        }
+        case 48: {
+            return "fcmp.ne";
+        }
+        case 49: {
+            return "fcmp.lt";
+        }
+        case 50: {
+            return "fcmp.le";
+        }
+        case 51: {
+            return "select";
+        }
+        case 52: {
+            return "stack.alloc";
+        }
+        case 53: {
+            return "load";
+        }
+        case 54: {
+            return "store";
+        }
+        case 55: {
+            return "store.nt";
+        }
+        case 56: {
+            return "load.col";
+        }
+        case 57: {
+            return "store.col";
+        }
+        case 58: {
+            return "store.col.nt";
+        }
+        case 59: {
+            return "dps.write";
+        }
+        case 60: {
+            return "scratch.mark";
+        }
+        case 61: {
+            return "scratch.rewind";
+        }
+        case 62: {
+            return "br";
+        }
+        case 63: {
+            return "condbr";
+        }
+        case 64: {
+            return "switch";
+        }
+        case 65: {
+            return "call";
+        }
+        case 66: {
+            return "call.reg";
+        }
+        case 67: {
+            return "dyn.dispatch";
+        }
+        case 68: {
+            return "ret";
+        }
+        case 69: {
+            return "trap";
+        }
+        default: {
+            return "unknown";
+        }
+    }
+}
+
+bool LiriPushByte(Arena dst, u8 b) {
+    if (AddU32(dst.UsedBytes, 1) >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(b);
+    return true;
+}
+
+bool LiriPushStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (n == 0) {
+        return true;
+    }
+    if (n >= SubU32(dst.CapacityBytes, dst.UsedBytes)) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool LiriPushU64(Arena dst, u64 v) {
+    if (SubU32(dst.CapacityBytes, dst.UsedBytes) <= 24) {
+        return false;
+    }
+    dst.AppendU64(v);
+    return true;
+}
+
+bool LiriPushU32(Arena dst, u32 v) {
+    return LiriPushU64(dst, v.ProvenTo<u64>());
+}
+
+pub bool LirFormatText(
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirCols cols,
+    in LirDynTables dynTables,
+    in LirDynImpls dynImpls,
+    in LirPreds preds,
+    in LirSuccs succs,
+    in LirConsts consts,
+    in Text text,
+    Arena outBuf,
+) {
+    outBuf.Reset();
+    if (!LiriPushStr(outBuf, "; Dekker Stage 1 Flat SoA SSA LIR v1\n")) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, "; fns=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, fns.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " blocks=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, blocks.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " insts=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, insts.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " phis=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, phis.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " vregs=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, vregs.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " cols=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, cols.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " consts=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, consts.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, " dyn_tables=")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, dynTables.LiveCount)) {
+        return false;
+    }
+    if (!LiriPushByte(outBuf, 10)) {
+        return false;
+    }
+
+    // Emit Dyn tables
+    u32 dti = 0;
+    while (dti < dynTables.LiveCount) {
+        if (dynTables.TryGetAt(dti, out var dt)) {
+            if (!LiriPushStr(outBuf, "dyn_table #")) {
+                return false;
+            }
+            if (!LiriPushU32(outBuf, dti)) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, " Dyn<")) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, text.Get(dt.ProtoName))) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, ", @")) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, text.Get(dt.BrandSym))) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, "> {\n")) {
+                return false;
+            }
+            u32 dii = 0;
+            while (dii < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(dii, out var imp)) {
+                    if (imp.TableId == dti) {
+                        if (!LiriPushStr(outBuf, "  tag ")) {
+                            return false;
+                        }
+                        u16 tagVal = imp.ImplTag;
+                        if (!LiriPushU32(outBuf, tagVal.ProvenTo<u32>())) {
+                            return false;
+                        }
+                        if (!LiriPushStr(outBuf, " -> fn#")) {
+                            return false;
+                        }
+                        if (!LiriPushU32(outBuf, imp.TargetLirFn)) {
+                            return false;
+                        }
+                        if (!LiriPushStr(outBuf, " (")) {
+                            return false;
+                        }
+                        if (!LiriPushStr(outBuf, text.Get(imp.ImplRegName))) {
+                            return false;
+                        }
+                        if (!LiriPushByte(outBuf, 46)) {
+                            return false;
+                        }
+                        if (!LiriPushStr(outBuf, text.Get(imp.MethodName))) {
+                            return false;
+                        }
+                        if (!LiriPushStr(outBuf, ")\n")) {
+                            return false;
+                        }
+                    }
+                }
+                dii = AddU32(dii, 1);
+            }
+            if (!LiriPushStr(outBuf, "}\n")) {
+                return false;
+            }
+        }
+        dti = AddU32(dti, 1);
+    }
+
+    // Emit functions -> basic blocks -> phis -> instructions
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var f)) {
+            if (!LiriPushStr(outBuf, "\nfn @")) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, text.Get(f.Name))) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, " -> ")) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, LirTypeName(f.RetTy))) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, " [")) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, BcastStratumName(f.Stratum))) {
+                return false;
+            }
+            if (!LiriPushStr(outBuf, "] {\n")) {
+                return false;
+            }
+            u32 bi = 0;
+            while (bi < f.BlockCount) {
+                u32 bid = AddU32(f.BlockFirst, bi);
+                if (blocks.TryGetAt(bid, out var blk)) {
+                    if (!LiriPushStr(outBuf, "  bb")) {
+                        return false;
+                    }
+                    if (!LiriPushU32(outBuf, bid)) {
+                        return false;
+                    }
+                    if (!LiriPushStr(outBuf, ": ; idom=")) {
+                        return false;
+                    }
+                    if (blk.IdomBlock == u32.MaxValue) {
+                        if (!LiriPushStr(outBuf, "none")) {
+                            return false;
+                        }
+                    } else {
+                        if (!LiriPushStr(outBuf, "bb")) {
+                            return false;
+                        }
+                        if (!LiriPushU32(outBuf, blk.IdomBlock)) {
+                            return false;
+                        }
+                    }
+                    if (!LiriPushStr(outBuf, " preds=[")) {
+                        return false;
+                    }
+                    u32 pi = 0;
+                    while (pi < blk.PredCount) {
+                        if (pi > 0) {
+                            if (!LiriPushStr(outBuf, ",")) {
+                                return false;
+                            }
+                        }
+                        if (preds.TryGetAt(AddU32(blk.PredFirst, pi), out var pr)) {
+                            if (!LiriPushStr(outBuf, "bb")) {
+                                return false;
+                            }
+                            if (!LiriPushU32(outBuf, pr.BlockId)) {
+                                return false;
+                            }
+                        }
+                        pi = AddU32(pi, 1);
+                    }
+                    if (!LiriPushStr(outBuf, "] succs=[")) {
+                        return false;
+                    }
+                    u32 si = 0;
+                    while (si < blk.SuccCount) {
+                        if (si > 0) {
+                            if (!LiriPushStr(outBuf, ",")) {
+                                return false;
+                            }
+                        }
+                        if (succs.TryGetAt(AddU32(blk.SuccFirst, si), out var su)) {
+                            if (!LiriPushStr(outBuf, "bb")) {
+                                return false;
+                            }
+                            if (!LiriPushU32(outBuf, su.BlockId)) {
+                                return false;
+                            }
+                        }
+                        si = AddU32(si, 1);
+                    }
+                    if (!LiriPushStr(outBuf, "]\n")) {
+                        return false;
+                    }
+
+                    // Phis
+                    u32 phiI = 0;
+                    while (phiI < blk.PhiCount) {
+                        u32 phiId = AddU32(blk.PhiFirst, phiI);
+                        if (phis.TryGetAt(phiId, out var ph)) {
+                            if (!LiriPushStr(outBuf, "    %v")) {
+                                return false;
+                            }
+                            if (!LiriPushU32(outBuf, ph.DstVReg)) {
+                                return false;
+                            }
+                            if (!LiriPushStr(outBuf, " = phi.")) {
+                                return false;
+                            }
+                            if (!LiriPushStr(outBuf, LirTypeName(ph.Ty))) {
+                                return false;
+                            }
+                            if (!LiriPushByte(outBuf, 32)) {
+                                return false;
+                            }
+                            u32 ai = 0;
+                            while (ai < ph.ArgCount) {
+                                if (ai > 0) {
+                                    if (!LiriPushStr(outBuf, ", ")) {
+                                        return false;
+                                    }
+                                }
+                                if (phiArgs.TryGetAt(AddU32(ph.ArgFirst, ai), out var pa)) {
+                                    if (!LiriPushStr(outBuf, "[bb")) {
+                                        return false;
+                                    }
+                                    if (!LiriPushU32(outBuf, pa.PredBlockId)) {
+                                        return false;
+                                    }
+                                    if (!LiriPushStr(outBuf, ": %v")) {
+                                        return false;
+                                    }
+                                    if (!LiriPushU32(outBuf, pa.ValVReg)) {
+                                        return false;
+                                    }
+                                    if (!LiriPushByte(outBuf, 93)) {
+                                        return false;
+                                    }
+                                }
+                                ai = AddU32(ai, 1);
+                            }
+                            if (!LiriPushByte(outBuf, 10)) {
+                                return false;
+                            }
+                        }
+                        phiI = AddU32(phiI, 1);
+                    }
+
+                    // Instructions
+                    u32 ii = 0;
+                    while (ii < blk.InstCount) {
+                        u32 iid = AddU32(blk.InstFirst, ii);
+                        if (insts.TryGetAt(iid, out var ins)) {
+                            if (!LiriPushStr(outBuf, "    ")) {
+                                return false;
+                            }
+                            if (ins.DstVReg != u32.MaxValue) {
+                                if (!LiriPushStr(outBuf, "%v")) {
+                                    return false;
+                                }
+                                if (!LiriPushU32(outBuf, ins.DstVReg)) {
+                                    return false;
+                                }
+                                if (!LiriPushStr(outBuf, " = ")) {
+                                    return false;
+                                }
+                            }
+                            if (!LiriPushStr(outBuf, LirOpName(ins.Op))) {
+                                return false;
+                            }
+                            if (ins.Ty != 0) {
+                                if (!LiriPushByte(outBuf, 46)) {
+                                    return false;
+                                }
+                                if (!LiriPushStr(outBuf, LirTypeName(ins.Ty))) {
+                                    return false;
+                                }
+                            }
+                            if (ins.SrcA != u32.MaxValue) {
+                                if (!LiriPushStr(outBuf, " ")) {
+                                    return false;
+                                }
+                                if (ins.Op == 62) {
+                                    if (!LiriPushStr(outBuf, "bb")) {
+                                        return false;
+                                    }
+                                } else if (
+                                    ins.Op == 1
+                                    || ins.Op == 2
+                                    || ins.Op == 3
+                                    || ins.Op == 4
+                                ) {
+                                    if (!LiriPushStr(outBuf, "c#")) {
+                                        return false;
+                                    }
+                                } else if (ins.Op == 65 || ins.Op == 66) {
+                                    if (!LiriPushStr(outBuf, "fn#")) {
+                                        return false;
+                                    }
+                                } else if (ins.Op == 67) {
+                                    if (!LiriPushStr(outBuf, "dyn#")) {
+                                        return false;
+                                    }
+                                } else if (ins.Op == 56 || ins.Op == 57 || ins.Op == 58) {
+                                    if (!LiriPushStr(outBuf, "col#")) {
+                                        return false;
+                                    }
+                                } else if (ins.Op == 6 || ins.Op == 52) {
+                                    if (!LiriPushStr(outBuf, "#")) {
+                                        return false;
+                                    }
+                                } else if (!LiriPushStr(outBuf, "%v")) {
+                                    return false;
+                                }
+
+                                if (!LiriPushU32(outBuf, ins.SrcA)) {
+                                    return false;
+                                }
+                            }
+                            if (ins.SrcB != u32.MaxValue) {
+                                if (!LiriPushStr(outBuf, ", ")) {
+                                    return false;
+                                }
+                                if (ins.Op == 63) {
+                                    if (!LiriPushStr(outBuf, "bb")) {
+                                        return false;
+                                    }
+                                } else if (ins.Op == 67) {
+                                    if (!LiriPushStr(outBuf, "m#")) {
+                                        return false;
+                                    }
+                                } else if (!LiriPushStr(outBuf, "%v")) {
+                                    return false;
+                                }
+
+                                if (!LiriPushU32(outBuf, ins.SrcB)) {
+                                    return false;
+                                }
+                            }
+                            if (
+                                ins.Extra != u32.MaxValue
+                                && (ins.Op == 63 || ins.Op == 51 || ins.Op == 57 || ins.Op == 58 || ins.Op == 67)
+                            ) {
+                                if (!LiriPushStr(outBuf, ", ")) {
+                                    return false;
+                                }
+                                if (ins.Op == 63) {
+                                    if (!LiriPushStr(outBuf, "bb")) {
+                                        return false;
+                                    }
+                                } else if (!LiriPushStr(outBuf, "%v")) {
+                                    return false;
+                                }
+
+                                if (!LiriPushU32(outBuf, ins.Extra)) {
+                                    return false;
+                                }
+                            }
+                            if (ins.OpCount > 0) {
+                                if (!LiriPushStr(outBuf, " [")) {
+                                    return false;
+                                }
+                                u32 oi = 0;
+                                while (oi < ins.OpCount) {
+                                    if (oi > 0) {
+                                        if (!LiriPushStr(outBuf, ", ")) {
+                                            return false;
+                                        }
+                                    }
+                                    if (ops.TryGetAt(AddU32(ins.OpFirst, oi), out var opItem)) {
+                                        if (opItem.Kind == 0) {
+                                            if (!LiriPushStr(outBuf, "%v")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                        } else if (opItem.Kind == 1) {
+                                            if (!LiriPushStr(outBuf, "bb")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                        } else {
+                                            if (!LiriPushU32(outBuf, opItem.VRegOrVal)) {
+                                                return false;
+                                            }
+                                            if (!LiriPushStr(outBuf, "=>bb")) {
+                                                return false;
+                                            }
+                                            if (!LiriPushU32(outBuf, opItem.AuxBlockOrTag)) {
+                                                return false;
+                                            }
+                                        }
+                                    }
+                                    oi = AddU32(oi, 1);
+                                }
+                                if (!LiriPushByte(outBuf, 93)) {
+                                    return false;
+                                }
+                            }
+                            if (!LiriPushByte(outBuf, 10)) {
+                                return false;
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+            if (!LiriPushStr(outBuf, "}\n")) {
+                return false;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return true;
+}
+
+pub bool LirFormatSummaryJson(LirSummary sum, LirVerifyReport ver, Arena outBuf) {
+    if (!LiriPushStr(outBuf, "{\"ok\":")) {
+        return false;
+    }
+    if (sum.Ok && ver.Ok) {
+        if (!LiriPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!LiriPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!LiriPushStr(outBuf, ",\"fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.FnCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"blocks\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.BlockCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"insts\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.InstCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"phis\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.PhiCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"vregs\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.VRegCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"live_cols\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.LiveColCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stripped_fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StrippedFnCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stripped_cols\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StrippedColCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"dyn_tables\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.DynTableCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"elided_traps\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.ElidedTrapCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"stream_stores\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, sum.StreamStoreCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"verify\":{\"ok\":")) {
+        return false;
+    }
+    if (ver.Ok) {
+        if (!LiriPushStr(outBuf, "true")) {
+            return false;
+        }
+    } else if (!LiriPushStr(outBuf, "false")) {
+        return false;
+    }
+
+    if (!LiriPushStr(outBuf, ",\"errors\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.ErrorCount)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_fns\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedFns)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_blocks\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedBlocks)) {
+        return false;
+    }
+    if (!LiriPushStr(outBuf, ",\"checked_insts\":")) {
+        return false;
+    }
+    if (!LiriPushU32(outBuf, ver.CheckedInsts)) {
+        return false;
+    }
+    return LiriPushStr(outBuf, "}}");
+}
+
+claim "DEKKER1-LIR-01: Stage 1 SoA SSA LIR is deterministic with zero dynamic heap growth" {
+    verify policy(Dekker1.LirIr, Deterministic && NoDynamicGrowth);
+}

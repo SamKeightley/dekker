@@ -93,7 +93,7 @@ region BchkUnits[4_096] {
 // Kind: 0=Unknown, 1=Unit, 2=Bool, 3=Int, 4=Float, 5=Str, 6=IntLit, 7=FloatLit,
 //       8=Slice, 9=Columnar, 10=Topology, 11=Link, 12=Mmio, 13=SpscRing,
 //       14=ReadFile, 15=WriteDir, 16=Lines, 17=Schema, 18=Variant,
-//       19=Optional, 20=Result, 21=BuiltinErr, 22=TypeParam
+//       19=Optional, 20=Result, 21=BuiltinErr, 22=TypeParam, 23=Dyn
 // Int SubKind: 1=u8, 2=u16, 3=u32, 4=u64, 5=usize, 6=i8, 7=i16, 8=i32, 9=i64, 10=isize
 [Static]
 region BchkTypePool[8_192] {
@@ -173,7 +173,7 @@ region BchkAliases[512] {
     u32 Resolving;
 }
 
-// Registered `fn` declarations + ISR/alloc tracking
+// Registered `fn` declarations + ISR/alloc tracking + effect/implement metadata
 [Static]
 region BchkFns[2_048] {
     TextId Name;
@@ -186,6 +186,8 @@ region BchkFns[2_048] {
     u32 HasDirectAlloc;
     u32 HasTransAlloc;
     u32 Line;
+    TextId ImplInterface;
+    TextId ImplTarget;
 }
 
 // Resolved function parameters
@@ -1482,13 +1484,56 @@ u32 BchkFindFn(in BchkFns fns, in Text text, str nameStr) {
     u32 idx = 0;
     while (idx < fns.LiveCount) {
         if (fns.TryGetAt(idx, out var f)) {
-            if (StrEq(text.Get(f.Name), nameStr)) {
+            if (
+                f.DeclSlot != u32.MaxValue
+                && f.ImplInterface == 0
+                && f.ImplTarget == 0
+                && StrEq(text.Get(f.Name), nameStr)
+            ) {
                 return idx;
             }
         }
         idx = AddU32(idx, 1);
     }
     return u32.MaxValue;
+}
+
+u32 BchkFindEffectMethodSig(in BchkFns fns, in Text text, str protoStr, str methStr) {
+    u32 idx = 0;
+    while (idx < fns.LiveCount) {
+        if (fns.TryGetAt(idx, out var f)) {
+            if (
+                f.DeclSlot == u32.MaxValue
+                && f.ImplTarget == 0
+                && f.ImplInterface != 0
+                && f.Name != 0
+                && StrEq(text.Get(f.ImplInterface), protoStr)
+                && StrEq(text.Get(f.Name), methStr)
+            ) {
+                return idx;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return u32.MaxValue;
+}
+
+bool BchkTargetImplementsProto(in BchkFns fns, in Text text, str protoStr, str targetStr) {
+    u32 idx = 0;
+    while (idx < fns.LiveCount) {
+        if (fns.TryGetAt(idx, out var f)) {
+            if (
+                f.ImplInterface != 0
+                && f.ImplTarget != 0
+                && StrEq(text.Get(f.ImplInterface), protoStr)
+                && StrEq(text.Get(f.ImplTarget), targetStr)
+            ) {
+                return true;
+            }
+        }
+        idx = AddU32(idx, 1);
+    }
+    return false;
 }
 
 bool BchkIsEffectName(in BchkEffects effects, in Text text, str nameStr) {
@@ -1669,6 +1714,14 @@ void BchkFormatTypeStr(
         BchkFormatTypeStr(tyPool, units, text, t.InnerIdx, outBuf, AddU32(depth, 1));
         BchkSafeAppendStr(outBuf, " ! ", cap);
         BchkFormatTypeStr(tyPool, units, text, t.ErrIdx, outBuf, AddU32(depth, 1));
+    } else if (t.Kind == 23) {
+        BchkSafeAppendStr(outBuf, "Dyn[", cap);
+        BchkSafeAppendStr(outBuf, text.Get(t.Name), cap);
+        if (t.BrandSym != 0 && StrLen(text.Get(t.BrandSym)) > 0) {
+            BchkSafeAppendStr(outBuf, " @", cap);
+            BchkSafeAppendStr(outBuf, text.Get(t.BrandSym), cap);
+        }
+        BchkSafeAppendByte(outBuf, 93, cap);
     } else {
         BchkSafeAppendStr(outBuf, "unknown", cap);
     }
@@ -1761,6 +1814,25 @@ u32 BchkResolveTypeNode(
         );
 
         return BchkAddType(tyPool, 20, 0, tn.Name, 0, 0, 0, okT, errT, capQual, isSec);
+    }
+
+    // Bounded slab-backed `Dyn[Proto @G]` (`Kind = 15` -> `BchkTypePool` Kind 23)
+    if (tn.Kind == 15) {
+        TextId protoSym = 0;
+        TextId brandSym = tn.UnitOrBrand;
+        u32 pSlot = tn.InnerSlot;
+        if (pSlot == u32.MaxValue) {
+            pSlot = tn.ArgFirst;
+        }
+        if (pSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(pSlot, out var ptn)) {
+                protoSym = ptn.Name;
+                if (StrLen(text.Get(brandSym)) == 0 && StrLen(text.Get(ptn.UnitOrBrand)) > 0) {
+                    brandSym = ptn.UnitOrBrand;
+                }
+            }
+        }
+        return BchkAddType(tyPool, 23, 0, protoSym, brandSym, 0, 0, 0, 0, capQual, isSec);
     }
 
     // Link[T @G]
@@ -2952,11 +3024,330 @@ void BchkResolveSchemasVariantsConstsFns(
                         fnInfo.HasDirectAlloc = 0;
                         fnInfo.HasTransAlloc = 0;
                         fnInfo.Line = d.Line;
+                        fnInfo.ImplInterface = d.ImplInterface;
+                        fnInfo.ImplTarget = d.ImplTarget;
+                    }
+                }
+            } else if (d.Tag == DeclsTag.InterfaceDecl) {
+                u32 curM = d.MemberFirst;
+                u32 mGuard = 0;
+                while (curM != u32.MaxValue && mGuard < 128) {
+                    if (!members.TryGetAt(curM, out var mm)) {
+                        break;
+                    }
+                    if ((mm.MemberFlags & 256) != 0) {
+                        u32 mRetOk = BchkAddType(
+                            tyPool,
+                            1,
+                            0,
+                            text.Intern("unit"),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        );
+
+                        u32 mRetErr = 0;
+                        if (mm.TypeSlot != u32.MaxValue) {
+                            u32 fullMRet = BchkResolveTypeNode(
+                                typeNodes,
+                                uCur,
+                                units,
+                                tyPool,
+                                states,
+                                schemas,
+                                variants,
+                                aliases,
+                                text,
+                                mm.TypeSlot,
+                                0,
+                            );
+
+                            if (tyPool.TryGetAt(fullMRet, out var mrt)) {
+                                if (mrt.Kind == 20) {
+                                    mRetOk = mrt.InnerIdx;
+                                    mRetErr = mrt.ErrIdx;
+                                } else {
+                                    mRetOk = fullMRet;
+                                }
+                            }
+                        }
+                        u32 mpHead = u32.MaxValue;
+                        u32 mpTail = u32.MaxValue;
+                        u32 mpCnt = 0;
+                        u32 mpCur = mm.ExprSlot;
+                        u32 mpGuard = 0;
+                        while (mpCur != u32.MaxValue && mpGuard < 64) {
+                            if (!params.TryGetAt(mpCur, out var mpr)) {
+                                break;
+                            }
+                            u32 mpTy = BchkResolveTypeNode(
+                                typeNodes,
+                                uCur,
+                                units,
+                                tyPool,
+                                states,
+                                schemas,
+                                variants,
+                                aliases,
+                                text,
+                                mpr.TypeSlot,
+                                0,
+                            );
+
+                            u32 mpSec = BchkTySecret(tyPool, mpTy);
+                            if (fnParams.LiveCount < 8192) {
+                                var mfpId = fnParams.Spawn();
+                                u32 mfpSlot = mfpId.Slot;
+                                if (fnParams.TryGet(mfpId, out var mfp)) {
+                                    mfp.Name = mpr.Name;
+                                    mfp.TyIdx = mpTy;
+                                    mfp.ParamMode = mpr.ParamMode;
+                                    mfp.IsSecret = mpSec;
+                                    mfp.HasDefault = 0;
+                                    mfp.NextParam = u32.MaxValue;
+                                }
+                                if (mpHead == u32.MaxValue) {
+                                    mpHead = mfpSlot;
+                                } else if (mpTail != u32.MaxValue) {
+                                    if (fnParams.TryGetAt(mpTail, out var prevMfp)) {
+                                        prevMfp.NextParam = mfpSlot;
+                                    }
+                                }
+                                mpTail = mfpSlot;
+                                mpCnt = AddU32(mpCnt, 1);
+                            }
+                            mpCur = mpr.NextParam;
+                            mpGuard = AddU32(mpGuard, 1);
+                        }
+                        if (fns.LiveCount < 2048) {
+                            var sigId = fns.Spawn();
+                            if (fns.TryGet(sigId, out var sigFn)) {
+                                sigFn.Name = mm.Name;
+                                sigFn.DeclSlot = u32.MaxValue;
+                                sigFn.RetOkTy = mRetOk;
+                                sigFn.RetErrTy = mRetErr;
+                                sigFn.ParamFirst = mpHead;
+                                sigFn.ParamCount = mpCnt;
+                                sigFn.IsIsr = 0;
+                                sigFn.HasDirectAlloc = 0;
+                                sigFn.HasTransAlloc = 0;
+                                sigFn.Line = mm.Line;
+                                sigFn.ImplInterface = d.Name;
+                                sigFn.ImplTarget = 0;
+                            }
+                        }
+                    }
+                    curM = mm.NextMember;
+                    mGuard = AddU32(mGuard, 1);
+                }
+            } else if (d.Tag == DeclsTag.ImplementDecl) {
+                if (fns.LiveCount < 2048) {
+                    var impId = fns.Spawn();
+                    if (fns.TryGet(impId, out var impFn)) {
+                        impFn.Name = 0;
+                        impFn.DeclSlot = u32.MaxValue;
+                        impFn.RetOkTy = 0;
+                        impFn.RetErrTy = 0;
+                        impFn.ParamFirst = u32.MaxValue;
+                        impFn.ParamCount = 0;
+                        impFn.IsIsr = 0;
+                        impFn.HasDirectAlloc = 0;
+                        impFn.HasTransAlloc = 0;
+                        impFn.Line = d.Line;
+                        impFn.ImplInterface = d.Name;
+                        impFn.ImplTarget = d.TargetType;
                     }
                 }
             }
         }
         dIdx = AddU32(dIdx, 1);
+    }
+}
+
+void BchkValidateDynAndImpls(
+    in Decls decls,
+    in Members members,
+    in TypeNodes typeNodes,
+    in BchkEffects effects,
+    BchkCtx ctx,
+    Text text,
+    Diagnostics diags,
+) {
+    // 1. Validate `implement Proto for Target` blocks against declared `effect`/`interface`
+    u32 di = 0;
+    while (di < decls.LiveCount) {
+        if (decls.TryGetAt(di, out var imp)) {
+            if (imp.Tag == DeclsTag.ImplementDecl) {
+                str protoStr = text.Get(imp.Name);
+                u32 ifaceSlot = u32.MaxValue;
+                u32 ei = 0;
+                while (ei < effects.LiveCount) {
+                    if (effects.TryGetAt(ei, out var ef)) {
+                        if (StrEq(text.Get(ef.Name), protoStr)) {
+                            ifaceSlot = ef.DeclSlot;
+                            break;
+                        }
+                    }
+                    ei = AddU32(ei, 1);
+                }
+                if (ifaceSlot == u32.MaxValue) {
+                    BchkEmitDiagSym(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E220",
+                        "",
+                        imp.Line,
+                        "cannot implement undeclared effect/interface `",
+                        imp.Name,
+                        "`",
+                        "declare the `effect` or `interface` before implementing it",
+                        "declare `effect Proto { ... }`",
+                    );
+                } else if (decls.TryGetAt(ifaceSlot, out var iface)) {
+                    u32 curM = iface.MemberFirst;
+                    u32 steps = 0;
+                    while (curM != u32.MaxValue && steps < 256) {
+                        if (!members.TryGetAt(curM, out var reqM)) {
+                            break;
+                        }
+                        if ((reqM.MemberFlags & 256) != 0) {
+                            bool foundM = false;
+                            u32 fi = 0;
+                            while (fi < decls.LiveCount) {
+                                if (decls.TryGetAt(fi, out var mfn)) {
+                                    if (
+                                        mfn.Tag == DeclsTag.FnDecl
+                                        && StrEq(text.Get(mfn.ImplInterface), protoStr)
+                                        && StrEq(text.Get(mfn.ImplTarget), text.Get(imp.TargetType))
+                                        && StrEq(text.Get(mfn.Name), text.Get(reqM.Name))
+                                    ) {
+                                        foundM = true;
+                                        break;
+                                    }
+                                }
+                                fi = AddU32(fi, 1);
+                            }
+                            if (!foundM) {
+                                BchkEmitDiagSym(
+                                    ctx,
+                                    diags,
+                                    text,
+                                    "DK-E307",
+                                    "",
+                                    imp.Line,
+                                    "missing required method `",
+                                    reqM.Name,
+                                    "` in `implement` block",
+                                    "implement every method declared on the `effect`/`interface`",
+                                    "add the missing method to the `implement` block",
+                                );
+                            }
+                        }
+
+                        curM = reqM.NextMember;
+                        steps = AddU32(steps, 1);
+                    }
+                }
+            }
+        }
+        di = AddU32(di, 1);
+    }
+
+    // 2. Validate every `Dyn[Proto @G]` TypeNode (`Kind == 15`) and reject bare `Dyn` (`Kind == 0`): DK-E220, DK-E330, DK-E307
+    u32 ti = 0;
+    while (ti < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(ti, out var tn)) {
+            if (tn.Kind == 0 && tn.Name != 0 && StrEq(text.Get(tn.Name), "Dyn")) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "E_BRAND",
+                    tn.Line,
+                    "bounded `Dyn[Proto @G]` requires explicit protocol and `@Brand` parameters",
+                    "annotate `Dyn` with both a protocol and an explicit `@Brand`, such as `Dyn[Proto @G]`",
+                    "replace bare `Dyn` with `Dyn[Proto @G]`",
+                );
+            } else if (tn.Kind == 15) {
+                TextId protoSym = 0;
+                u32 pSlot = tn.InnerSlot;
+                if (pSlot == u32.MaxValue) {
+                    pSlot = tn.ArgFirst;
+                }
+                if (pSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(pSlot, out var ptn)) {
+                        protoSym = ptn.Name;
+                    }
+                }
+                str protoStr = text.Get(protoSym);
+                if (StrLen(protoStr) == 0 || !BchkIsEffectName(effects, text, protoStr)) {
+                    BchkEmitDiagSym(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E220",
+                        "",
+                        tn.Line,
+                        "Dyn protocol `",
+                        protoSym,
+                        "` does not name a declared `effect` or `interface`",
+                        "declare `effect Proto { ... }` before using `Dyn[Proto @G]`",
+                        "declare the protocol `effect`",
+                    );
+                } else {
+                    u32 implCnt = 0;
+                    u32 k = 0;
+                    while (k < decls.LiveCount) {
+                        if (decls.TryGetAt(k, out var idcl)) {
+                            if (
+                                idcl.Tag == DeclsTag.ImplementDecl
+                                && StrEq(text.Get(idcl.Name), protoStr)
+                            ) {
+                                implCnt = AddU32(implCnt, 1);
+                            }
+                        }
+                        k = AddU32(k, 1);
+                    }
+                    if (implCnt == 0) {
+                        BchkEmitDiagSym(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E307",
+                            "",
+                            tn.Line,
+                            "Dyn protocol `",
+                            protoSym,
+                            "` has zero concrete `implement` blocks",
+                            "add at least one `implement Proto for Target { ... }` block",
+                            "implement the protocol for a concrete schema",
+                        );
+                    }
+                }
+
+                if (tn.UnitOrBrand == 0 || StrLen(text.Get(tn.UnitOrBrand)) == 0) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E330",
+                        "E_BRAND",
+                        tn.Line,
+                        "bounded `Dyn[Proto @G]` requires an explicit `@Brand` parameter",
+                        "annotate `Dyn` with an explicit brand parameter such as `Dyn[Proto @G]`",
+                        "add `@G` inside `Dyn[Proto @G]`",
+                    );
+                }
+            }
+        }
+
+        ti = AddU32(ti, 1);
     }
 }
 
@@ -3226,6 +3617,74 @@ void BchkVerifyAssignable(
             "unforgeable `Link[T @G]` cannot be converted to a numeric type",
             "do not coerce unforgeable `Link[T @G]` handles to integers",
             "remove numeric conversion of `Link`",
+        );
+
+        return;
+    }
+
+    // 2b. Bounded Dyn[Proto @G] forgery & brand/protocol mismatch (`DK-E328` / `DK-E330` / `DK-E303`)
+    if (et.Kind == 23 && ft.Kind == 23) {
+        str ep = text.Get(et.Name);
+        str fp = text.Get(ft.Name);
+        if (StrLen(ep) > 0 && StrLen(fp) > 0 && !StrEq(ep, fp)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E303",
+                "E_TYPE",
+                line,
+                "Dyn protocol mismatch between `Dyn[ProtoA @G]` and `Dyn[ProtoB @G]`",
+                "ensure both `Dyn` handles share the same protocol",
+                "align the `Dyn` protocol",
+            );
+
+            return;
+        }
+        str edb = text.Get(et.BrandSym);
+        str fdb = text.Get(ft.BrandSym);
+        if (StrLen(edb) > 0 && StrLen(fdb) > 0 && !StrEq(edb, fdb)) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E330",
+                "E_BRAND",
+                line,
+                "Dyn brand mismatch: cannot assign or pass `Dyn[Proto @A]` where `Dyn[Proto @B]` is expected",
+                "match `@Brand` parameters on `Dyn[Proto @G]` handles",
+                "align `@G` brand parameters",
+            );
+        }
+
+        return;
+    }
+    if (et.Kind == 23 && ft.Kind != 23 && ft.Kind != 22) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "cannot forge unforgeable `Dyn[Proto @G]` from an integer or raw handle; use `DynPack[Proto @G](pool, link)`",
+            "construct `Dyn[Proto @G]` handles exclusively via `DynPack[Proto @G](pool, link)`",
+            "replace with `DynPack[Proto @G](pool, link)`",
+        );
+
+        return;
+    }
+    if (ft.Kind == 23 && et.Kind != 23 && et.Kind != 22 && et.Kind != 0) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Dyn[Proto @G]` cannot be coerced or assigned to an incompatible target type",
+            "`Dyn[Proto @G]` handles are opaque and unforgeable",
+            "align the target type with `Dyn[Proto @G]`",
         );
 
         return;
@@ -3821,12 +4280,96 @@ BchkVal BchkCheckBinaryExpr(
 
     // Logical ops (`and`, `or`)
     if (opKind == TokenKind.AndAnd || opKind == TokenKind.OrOr) {
+        if (lk == 23 || rk == 23) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E328",
+                "E_LINK_FORGE",
+                line,
+                "logical operator (`and`/`or`) on unforgeable `Dyn[Proto @G]` handle is forbidden",
+                "only `==` and `!=` between `Dyn[Proto @G]` handles of the same protocol and brand are permitted",
+                "compare `Dyn` handles with `==` or `!=` instead of `and` / `or`",
+            );
+        }
+
         u32 boolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
         return BchkMakeRval(boolTy, isSec);
     }
 
     // Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`)
     bool isCmp = opKind == TokenKind.EqEq || opKind == TokenKind.NotEq || opKind == TokenKind.LAngle || opKind == TokenKind.RAngle || opKind == TokenKind.Le || opKind == TokenKind.Ge;
+    if (lk == 23 || rk == 23) {
+        if ((opKind == TokenKind.EqEq || opKind == TokenKind.NotEq) && lk == 23 && rk == 23) {
+            TextId lp = 0;
+            TextId rp = 0;
+            TextId lb = 0;
+            TextId rb = 0;
+            if (tyPool.TryGetAt(lv.TyIdx, out var ldt)) {
+                lp = ldt.Name;
+                lb = ldt.BrandSym;
+            }
+            if (tyPool.TryGetAt(rv.TyIdx, out var rdt)) {
+                rp = rdt.Name;
+                rb = rdt.BrandSym;
+            }
+            if (
+                StrLen(text.Get(lb)) > 0
+                && StrLen(text.Get(rb)) > 0
+                && !StrEq(text.Get(lb), text.Get(rb))
+            ) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "E_BRAND",
+                    line,
+                    "cannot compare `Dyn[Proto @A]` and `Dyn[Proto @B]` with different brands",
+                    "match `@Brand` parameters when comparing `Dyn` handles",
+                    "align `@Brand` parameters",
+                );
+            } else if (
+                StrLen(text.Get(lp)) > 0
+                && StrLen(text.Get(rp)) > 0
+                && !StrEq(text.Get(lp), text.Get(rp))
+            ) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "E_TYPE",
+                    line,
+                    "cannot compare `Dyn` handles of different protocols",
+                    "compare `Dyn` handles sharing the same protocol",
+                    "align `Dyn` protocols",
+                );
+            }
+
+            u32 eqBoolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
+            return BchkMakeRval(eqBoolTy, isSec);
+        }
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "arithmetic, ordering, or integer comparison on unforgeable `Dyn[Proto @G]` is forbidden",
+            "only `==` and `!=` between `Dyn[Proto @G]` handles of the same protocol and brand are permitted",
+            "remove arithmetic, ordering, or numeric comparison on `Dyn`",
+        );
+
+        if (isCmp) {
+            u32 errBoolTy = BchkAddType(tyPool, 2, 0, text.Intern("bool"), 0, 0, 0, 0, 0, 0, isSec);
+
+            return BchkMakeRval(errBoolTy, isSec);
+        }
+        return BchkMakeUnknownVal();
+    }
     if (isCmp) {
         if (
             (lk == 11 && BchkTyIsNumeric(tyPool, rv.TyIdx))
@@ -4193,6 +4736,181 @@ BchkVal BchkCheckMethodCall(
 
     u32 rk = BchkTyKind(tyPool, recvVal.TyIdx);
     u32 rInner = BchkTyInner(tyPool, recvVal.TyIdx);
+
+    // Bounded slab-backed `Dyn[Proto @G]` method dispatch (`DK-E307`)
+    if (rk == 23) {
+        TextId protoSym = 0;
+        if (tyPool.TryGetAt(recvVal.TyIdx, out var rdt)) {
+            protoSym = rdt.Name;
+        }
+        str protoStr = text.Get(protoSym);
+        u32 sigIdx = BchkFindEffectMethodSig(fns, text, protoStr, methStr);
+        if (sigIdx == u32.MaxValue) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "method is not declared on `Dyn` protocol",
+                "call only methods declared on the `Dyn[Proto @G]` protocol",
+                "replace with a method declared on the protocol",
+            );
+
+            return BchkMakeUnknownVal();
+        }
+        u32 sigPFirst = u32.MaxValue;
+        u32 sigPCount = 0;
+        u32 sigRetOk = 0;
+        u32 sigRetErr = 0;
+        if (fns.TryGetAt(sigIdx, out var sf)) {
+            sigPFirst = sf.ParamFirst;
+            sigPCount = sf.ParamCount;
+            sigRetOk = sf.RetOkTy;
+            sigRetErr = sf.RetErrTy;
+        }
+        u32 callArgCnt = 0;
+        u32 aScan = argFirst;
+        while (aScan != u32.MaxValue && callArgCnt < 64) {
+            if (!args.TryGetAt(aScan, out var alS)) {
+                break;
+            }
+            callArgCnt = AddU32(callArgCnt, 1);
+            aScan = alS.NextArg;
+        }
+        u32 pWalk = sigPFirst;
+        u32 expCnt = sigPCount;
+        if (sigPCount > 0 && AddU32(callArgCnt, 1) == sigPCount && sigPFirst != u32.MaxValue) {
+            if (fnParams.TryGetAt(sigPFirst, out var p0)) {
+                u32 p0k = BchkTyKind(tyPool, p0.TyIdx);
+                if (StrEq(text.Get(p0.Name), "self") || p0k == 10 || p0k == 11) {
+                    expCnt = SubU32(sigPCount, 1);
+                    pWalk = p0.NextParam;
+                }
+            }
+        }
+        if (callArgCnt != expCnt) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "wrong argument count in `Dyn` protocol method call",
+                "pass the exact number of arguments declared by the protocol method",
+                "align call arguments with the protocol method signature",
+            );
+        } else {
+            u32 curA = argFirst;
+            u32 curP = pWalk;
+            u32 steps = 0;
+            while (curA != u32.MaxValue && curP != u32.MaxValue && steps < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (!fnParams.TryGetAt(curP, out var fp)) {
+                    break;
+                }
+                BchkVal av = BchkCheckExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    typeNodes,
+                    ctx,
+                    uCur,
+                    units,
+                    tyPool,
+                    states,
+                    schemas,
+                    sfields,
+                    variants,
+                    varms,
+                    consts,
+                    aliases,
+                    fns,
+                    fnParams,
+                    callEdges,
+                    fnCaps,
+                    effects,
+                    locals,
+                    moveSnap,
+                    borrowBuf,
+                    armCov,
+                    bindBuf,
+                    holes,
+                    text,
+                    diags,
+                    al.ExprSlot,
+                    fp.TyIdx,
+                    AddU32(depth, 1),
+                );
+
+                if (
+                    fp.ParamMode == 2
+                    && av.IsMutPlace == 0
+                    && BchkExprRootIsSelf(exprs, text, al.ExprSlot)
+                ) {
+                    BchkEmitDiag(
+                        ctx,
+                        diags,
+                        text,
+                        "DK-E306",
+                        "E_IMMUT_SELF",
+                        line,
+                        "cannot pass read-only implicit `self` to `mut` parameter",
+                        "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                        "add `mut self` to the method parameter list",
+                    );
+                }
+
+                BchkVerifyAssignable(
+                    units,
+                    tyPool,
+                    schemas,
+                    sfields,
+                    ctx,
+                    text,
+                    diags,
+                    fp.TyIdx,
+                    av,
+                    line,
+                    0,
+                );
+
+                u32 ek = BchkTyKind(tyPool, fp.TyIdx);
+                u32 ak = BchkTyKind(tyPool, av.TyIdx);
+                if (ek != 0 && ak != 0 && ek != 22 && ak != 22 && ek != 23 && ak != 23) {
+                    bool numMatch = (ek == 3 || ek == 6) && (ak == 3 || ak == 6);
+                    bool fltMatch = (ek == 4 || ek == 7) && (ak == 4 || ak == 7);
+                    if (ek != ak && !numMatch && !fltMatch) {
+                        BchkEmitDiag(
+                            ctx,
+                            diags,
+                            text,
+                            "DK-E307",
+                            "",
+                            line,
+                            "argument type mismatch in `Dyn` protocol method call",
+                            "ensure argument types match the protocol method signature",
+                            "align argument types with the protocol declaration",
+                        );
+                    }
+                }
+
+                curA = al.NextArg;
+                curP = fp.NextParam;
+                steps = AddU32(steps, 1);
+            }
+        }
+        if (sigRetErr != 0) {
+            u32 resTy = BchkAddType(tyPool, 20, 0, 0, 0, 0, 0, sigRetOk, sigRetErr, 0, 0);
+            return BchkMakeRval(resTy, 0);
+        }
+        return BchkMakeRval(sigRetOk, BchkTySecret(tyPool, sigRetOk));
+    }
 
     // Slice[T] methods
     if (rk == 8) {
@@ -4947,6 +5665,26 @@ BchkVal BchkCheckMethodCall(
     return BchkMakeUnknownVal();
 }
 
+bool BchkExprRootIsSelf(in Exprs exprs, in Text text, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return StrEq(text.Get(e.Sym), "self");
+        }
+        if (e.Tag == ExprsTag.Field) {
+            cur = e.BaseExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
 BchkVal BchkCheckUserFnCall(
     in ArgLinks args,
     in SwitchArms arms,
@@ -5194,6 +5932,20 @@ BchkVal BchkCheckUserFnCall(
                 pTy,
                 AddU32(depth, 1),
             );
+
+            if (pMode == 2 && av.IsMutPlace == 0 && BchkExprRootIsSelf(exprs, text, argExpr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "E_IMMUT_SELF",
+                    line,
+                    "cannot pass read-only implicit `self` to `mut` parameter",
+                    "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                    "add `mut self` to the method parameter list",
+                );
+            }
 
             if (pMode == 4) {
                 BchkConsumeExprIfAffine(exprs, ctx, locals, text, argExpr, true);
@@ -5585,7 +6337,7 @@ BchkVal BchkCheckCallExpr(
         return pv;
     }
 
-    // 3. `Link(...)` direct constructor is ALWAYS a link forge (`DK-E328`)
+    // 3. `Link(...)` / `Dyn(...)` direct constructors are ALWAYS a handle forge (`DK-E328`)
     if (StrEq(cname, "Link")) {
         BchkEmitDiag(
             ctx,
@@ -5600,6 +6352,273 @@ BchkVal BchkCheckCallExpr(
         );
 
         return BchkMakeUnknownVal();
+    }
+    if (StrEq(cname, "Dyn")) {
+        BchkEmitDiag(
+            ctx,
+            diags,
+            text,
+            "DK-E328",
+            "E_LINK_FORGE",
+            line,
+            "unforgeable `Dyn[Proto @G]` cannot be constructed directly; use `DynPack[Proto @G](pool, link)`",
+            "construct `Dyn[Proto @G]` handles exclusively via `DynPack[Proto @G](pool, link)`",
+            "replace `Dyn(...)` with `DynPack[Proto @G](pool, link)`",
+        );
+
+        return BchkMakeUnknownVal();
+    }
+
+    // 3b. `DynPack[Proto @G](pool, link)` / `DynPack(pool, link)` bounded slab packing
+    if (StrEq(cname, "DynPack")) {
+        u32 targetDynTy = 0;
+        if (ce.TypeSlot != u32.MaxValue) {
+            targetDynTy = BchkResolveTypeNode(
+                typeNodes,
+                uCur,
+                units,
+                tyPool,
+                states,
+                schemas,
+                variants,
+                aliases,
+                text,
+                ce.TypeSlot,
+                0,
+            );
+        } else if (BchkTyKind(tyPool, expTy) == 23) {
+            targetDynTy = expTy;
+        } else {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E303",
+                "E_TYPE",
+                line,
+                "cannot infer `Dyn[Proto @G]` target type for `DynPack(...)`",
+                "write `DynPack[Proto @G](pool, link)` or annotate the target binding as `Dyn[Proto @G]`",
+                "specify `DynPack[Proto @G](pool, link)`",
+            );
+        }
+
+        TextId dynProtoSym = 0;
+        TextId dynBrandSym = 0;
+        if (targetDynTy != 0) {
+            if (tyPool.TryGetAt(targetDynTy, out var dty)) {
+                dynProtoSym = dty.Name;
+                dynBrandSym = dty.BrandSym;
+            }
+        }
+        u32 a0Slot = u32.MaxValue;
+        u32 a1Slot = u32.MaxValue;
+        u32 argCnt = 0;
+        u32 curA = argFirst;
+        while (curA != u32.MaxValue && argCnt < 8) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            if (argCnt == 0) {
+                a0Slot = al.ExprSlot;
+            } else if (argCnt == 1) {
+                a1Slot = al.ExprSlot;
+            }
+            argCnt = AddU32(argCnt, 1);
+            curA = al.NextArg;
+        }
+        if (argCnt != 2) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "`DynPack` requires exactly 2 arguments: `(pool, link)`",
+                "pass a `topology[T] @G` pool and a matching `Link[T @G]` handle",
+                "call `DynPack[Proto @G](pool, link)`",
+            );
+
+            return BchkMakeRval(targetDynTy, 0);
+        }
+        BchkVal poolV = BchkCheckExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            a0Slot,
+            0,
+            AddU32(depth, 1),
+        );
+
+        BchkVal linkV = BchkCheckExpr(
+            args,
+            arms,
+            stmts,
+            exprs,
+            typeNodes,
+            ctx,
+            uCur,
+            units,
+            tyPool,
+            states,
+            schemas,
+            sfields,
+            variants,
+            varms,
+            consts,
+            aliases,
+            fns,
+            fnParams,
+            callEdges,
+            fnCaps,
+            effects,
+            locals,
+            moveSnap,
+            borrowBuf,
+            armCov,
+            bindBuf,
+            holes,
+            text,
+            diags,
+            a1Slot,
+            0,
+            AddU32(depth, 1),
+        );
+
+        u32 pk = BchkTyKind(tyPool, poolV.TyIdx);
+        u32 lk = BchkTyKind(tyPool, linkV.TyIdx);
+        TextId poolElemSym = 0;
+        TextId poolBrandSym = 0;
+        if (pk == 10) {
+            if (tyPool.TryGetAt(poolV.TyIdx, out var pty)) {
+                poolElemSym = pty.Name;
+                poolBrandSym = pty.BrandSym;
+            }
+        } else if (pk != 0) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "first argument to `DynPack` must be a bounded `topology[T] @G` pool",
+                "pass a `topology[T] @G` backing pool whose element schema implements `Proto`",
+                "pass a `topology` pool",
+            );
+        }
+
+        TextId linkElemSym = 0;
+        TextId linkBrandSym = 0;
+        if (lk == 11) {
+            if (tyPool.TryGetAt(linkV.TyIdx, out var lty)) {
+                linkElemSym = lty.Name;
+                linkBrandSym = lty.BrandSym;
+            }
+        } else if (lk != 0) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E328",
+                "E_LINK_FORGE",
+                line,
+                "second argument to `DynPack` must be an unforgeable `Link[T @G]` handle",
+                "mint a `Link[T @G]` from `pool.mint(...)` instead of forging an integer",
+                "pass a pool-minted `Link[T @G]`",
+            );
+        }
+
+        // Pool element schema must match Link target schema (`DK-E307`)
+        if (pk == 10 && lk == 11 && !StrEq(text.Get(poolElemSym), text.Get(linkElemSym))) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E307",
+                "",
+                line,
+                "`DynPack` pool schema does not match `Link` schema",
+                "pass a `topology[T] @G` pool and a `Link[T @G]` minted from the same schema `T`",
+                "align the `topology` pool and `Link` schemas in `DynPack`",
+            );
+        }
+
+        // Brand compatibility checks (`DK-E330` / `E_BRAND`)
+        str dbStr = text.Get(dynBrandSym);
+        str pbStr = text.Get(poolBrandSym);
+        str lbStr = text.Get(linkBrandSym);
+        if (
+            (StrLen(lbStr) > 0 && StrLen(dbStr) > 0 && !StrEq(lbStr, dbStr))
+            || (StrLen(pbStr) > 0 && StrLen(dbStr) > 0 && !StrEq(pbStr, dbStr))
+            || (StrLen(pbStr) > 0 && StrLen(lbStr) > 0 && !StrEq(pbStr, lbStr))
+        ) {
+            BchkEmitDiag(
+                ctx,
+                diags,
+                text,
+                "DK-E330",
+                "E_BRAND",
+                line,
+                "brand mismatch in `DynPack`: `Link[T @A]` / `topology[T] @A` cannot be packed into `Dyn[Proto @B]`",
+                "match `@Brand` across `topology`, `Link`, and `Dyn[Proto @G]`",
+                "align `@G` brand parameters",
+            );
+        }
+
+        // Check `implement Proto for T`
+        str elemStr = text.Get(poolElemSym);
+        if (StrLen(elemStr) == 0) {
+            elemStr = text.Get(linkElemSym);
+        }
+        str protoStr = text.Get(dynProtoSym);
+        if (
+            StrLen(protoStr) > 0
+            && StrLen(elemStr) > 0
+            && BchkIsEffectName(effects, text, protoStr)
+        ) {
+            if (!BchkTargetImplementsProto(fns, text, protoStr, elemStr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E307",
+                    "",
+                    line,
+                    "packed schema does not implement the target `Dyn` protocol",
+                    "add `implement Proto for Target { ... }` for the packed schema",
+                    "implement the protocol for the backing schema",
+                );
+            }
+        }
+
+        return BchkMakeRval(targetDynTy, 0);
     }
 
     // 4. `secret_eq(a, b)` -> constant-time comparison returning NON-secret `bool`!
@@ -5695,7 +6714,8 @@ BchkVal BchkCheckCallExpr(
                 );
 
                 isSec = av.IsSecret;
-                if (BchkTyKind(tyPool, av.TyIdx) == 11) {
+                u32 avK = BchkTyKind(tyPool, av.TyIdx);
+                if (avK == 11 || avK == 23) {
                     BchkEmitDiag(
                         ctx,
                         diags,
@@ -5703,9 +6723,9 @@ BchkVal BchkCheckCallExpr(
                         "DK-E328",
                         "E_LINK_FORGE",
                         line,
-                        "unforgeable `Link[T @G]` cannot be cast to a number",
-                        "do not coerce `Link[T @G]` to integers",
-                        "remove integer cast on `Link`",
+                        "unforgeable `Link[T @G]` or `Dyn[Proto @G]` cannot be cast to a number",
+                        "do not coerce `Link[T @G]` or `Dyn[Proto @G]` handles to integers",
+                        "remove integer cast on handle",
                     );
                 }
             }
@@ -6259,6 +7279,22 @@ BchkVal BchkCheckExpr(
                 AddU32(depth, 1),
             );
 
+            u32 rvk = BchkTyKind(tyPool, rv.TyIdx);
+            if (rvk == 11 || rvk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "unary operator cannot be applied to an unforgeable `Link[T @G]` or `Dyn[Proto @G]`",
+                    "handles and `Dyn[Proto @G]` do not support unary arithmetic or negation",
+                    "remove the unary operator",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (e.OpKind == TokenKind.Bang) {
                 u32 bTy = BchkAddType(
                     tyPool,
@@ -6355,6 +7391,21 @@ BchkVal BchkCheckExpr(
 
             str fName = text.Get(e.FieldName);
             u32 bk = BchkTyKind(tyPool, bv.TyIdx);
+            if (bk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot access internal fields of unforgeable `Dyn[Proto @G]` handle",
+                    "`Dyn[Proto @G]` handles are opaque; only declared protocol method calls, copy, and equality are permitted",
+                    "remove the direct field access on `Dyn[Proto @G]`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (StrEq(fName, "len") && (bk == 8 || bk == 9 || bk == 16 || bk == 5)) {
                 u32 usTy = BchkAddType(
                     tyPool,
@@ -6431,6 +7482,21 @@ BchkVal BchkCheckExpr(
 
             str fName = text.Get(e.FieldName);
             u32 bk = BchkTyKind(tyPool, bv.TyIdx);
+            if (bk == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot dereference (`~>`) internal fields of unforgeable `Dyn[Proto @G]` handle",
+                    "`Dyn[Proto @G]` handles are opaque; invoke declared protocol methods instead of `~>` field access",
+                    "remove `~>` field access on `Dyn[Proto @G]`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             if (bk == 11) {
                 TextId targetName = 0;
                 TextId linkBrand = 0;
@@ -7392,6 +8458,25 @@ BchkVal BchkCheckExpr(
                 }
                 guard = AddU32(guard, 1);
             }
+            u32 ek = BchkTyKind(tyPool, expTy);
+            if (ek == 19) {
+                ek = BchkTyKind(tyPool, BchkTyInner(tyPool, expTy));
+            }
+            if (ek == 11 || ek == 23) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "cannot forge unforgeable `Link` or `Dyn` handle from an anonymous struct literal",
+                    "mint `Link[T @G]` via `pool.mint(...)` and construct `Dyn[Proto @G]` exclusively via `DynPack[Proto @G](pool, link)`",
+                    "replace `{ ... }` with `pool.mint(...)` or `DynPack[Proto @G](pool, link)`",
+                );
+
+                return BchkMakeUnknownVal();
+            }
             return BchkMakeRval(expTy, 0);
         }
         default: {
@@ -8077,6 +9162,40 @@ bool BchkCheckStmt(
                         "do not store local slice in outer variable",
                     );
                 }
+            }
+
+            if (tv.IsMutPlace == 0 && BchkExprRootIsSelf(exprs, text, s.TargetExpr)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E306",
+                    "E_IMMUT_SELF",
+                    line,
+                    "cannot mutate read-only implicit `self` in `implement` method",
+                    "declare an explicit `mut self` parameter when mutating `self` in an `implement` method",
+                    "add `mut self` to the method parameter list",
+                );
+            }
+
+            bool isCompoundOp = (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq || s.AssignOp == TokenKind.StarEq || s.AssignOp == TokenKind.SlashEq || s.AssignOp == TokenKind.PercentEq || s.AssignOp == TokenKind.AmpEq || s.AssignOp == TokenKind.PipeEq || s.AssignOp == TokenKind.CaretEq);
+
+            u32 tvk = BchkTyKind(tyPool, tv.TyIdx);
+            u32 vvk = BchkTyKind(tyPool, vv.TyIdx);
+            if (isCompoundOp && (tvk == 23 || vvk == 23)) {
+                BchkEmitDiag(
+                    ctx,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "E_LINK_FORGE",
+                    line,
+                    "compound assignment on unforgeable `Dyn[Proto @G]` handle is forbidden",
+                    "only plain assignment (`<-`), copy, equality, and protocol method calls are permitted on `Dyn[Proto @G]`",
+                    "remove compound assignment on `Dyn[Proto @G]`",
+                );
+
+                return false;
             }
 
             if (s.AssignOp == TokenKind.PlusEq || s.AssignOp == TokenKind.MinusEq) {
@@ -9422,10 +10541,16 @@ void BchkCheckAllBodies(
             pCount = fi.ParamCount;
             isIsr = fi.IsIsr;
         }
+        if (dSlot == u32.MaxValue) {
+            fnIdx = AddU32(fnIdx, 1);
+            continue;
+        }
         u32 bodyFirst = u32.MaxValue;
+        TextId implTargetSym = 0;
         if (decls.TryGetAt(dSlot, out var d)) {
             if (d.Tag == DeclsTag.FnDecl) {
                 bodyFirst = d.BodyFirst;
+                implTargetSym = d.ImplTarget;
             }
         }
         if (ctx.TryGetAt(0, out var c)) {
@@ -9488,6 +10613,13 @@ void BchkCheckAllBodies(
                 break;
             }
             pk = AddU32(pk, 1);
+        }
+
+        // For `implement Proto for Target` methods without explicit `self`, bind implicit `self : Target` read-only
+        // (matches c23_bck.dk `const bck_<Schema> * DK_RESTRICT self`; require explicit `mut self` to mutate)
+        if (implTargetSym != 0 && BchkLookupLocal(ctx, locals, text, "self") == u32.MaxValue) {
+            u32 selfTy = BchkAddType(tyPool, 17, 0, implTargetSym, 0, 0, 0, 0, 0, 0, 0);
+            BchkAddLocal(locals, text.Intern("self"), selfTy, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0);
         }
 
         // Check `require` / `ensure` contracts on this function (`InContract = 1`)
@@ -9865,6 +10997,9 @@ pub u32 BchkCheckModule(
 
     // Pass 2b: Direct schema value cycle DFS (`DK-E329`)
     BchkCheckSchemaCycles(tyPool, schemas, sfields, ctx, text, diags);
+
+    // Pass 2c: Validate `Dyn[Proto @G]` TypeNodes & `implement` blocks (`DK-E220` / `DK-E330` / `DK-E307`)
+    BchkValidateDynAndImpls(decls, members, typeNodes, effects, ctx, text, diags);
 
     // Pass 3: Function bodies, contracts, verify blocks, and typed holes (`??`)
     BchkCheckAllBodies(
