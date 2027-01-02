@@ -257,6 +257,114 @@ pub bool ObjElfBuildExecutable(
     return good && ObjElfVerify(outBin);
 }
 
+bool ElfPatchBssRelocs(in X64Relocs relocs, u32 textVaddr, u32 bssVaddr, Arena code) {
+    u32 i = 0;
+    while (i < relocs.LiveCount) {
+        if (relocs.TryGetAt(i, out var r)) {
+            if (r.TargetKind == X64RelocBss) {
+                u32 nextRip = textVaddr +% r.PatchOff +% 4;
+                u32 tgt = bssVaddr +% r.Addend;
+                if (!X64PatchU32Le(code, r.PatchOff, tgt -% nextRip)) {
+                    return false;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub u32 ObjElfTextOff(u32 rdataBytes) {
+    u32 sz = rdataBytes;
+    if (sz == 0) {
+        sz = 16;
+    }
+    return X64AlignUpU32(AddU32(ElfRdataOff, sz), 4_096);
+}
+
+pub u32 ObjElfRdataVaddr() {
+    return (ElfBaseVaddr + ElfRdataOff.ProvenTo<u64>()).ClampTo<u32>();
+}
+
+pub u32 ObjElfTextVaddr(u32 rdataBytes) {
+    return (ElfBaseVaddr + ObjElfTextOff(rdataBytes).ProvenTo<u64>()).ClampTo<u32>();
+}
+
+pub u32 ObjElfBssVaddr(u32 rdataBytes, u32 codeBytes) {
+    return X64AlignUpU32(AddU32(ObjElfTextVaddr(rdataBytes), codeBytes), 4_096);
+}
+
+pub bool ObjElfBuildExecutableEx(
+    X64Config cfg,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    in Arena rdata,
+    u32 bssBytes,
+    Arena code,
+    Arena outBin,
+) {
+    if (bssBytes == 0) {
+        return ObjElfBuildExecutable(cfg, relocs, strs, lines, rdata, code, outBin);
+    }
+    outBin.Reset();
+    u32 rdataSize = rdata.UsedBytes;
+    if (rdataSize == 0) {
+        rdataSize = 16;
+    }
+    u32 textOff = X64AlignUpU32(AddU32(ElfRdataOff, rdataSize), 4_096);
+    u32 rdataVaddr32 = (ElfBaseVaddr + ElfRdataOff.ProvenTo<u64>()).ClampTo<u32>();
+    u32 textVaddr32 = (ElfBaseVaddr + textOff.ProvenTo<u64>()).ClampTo<u32>();
+    u32 bssVaddr32 = X64AlignUpU32(AddU32(textVaddr32, code.UsedBytes), 4_096);
+    u32 bssMemSz = X64AlignUpU32(bssBytes, 4_096);
+    if (!X64PatchDataAndIatRelocs(relocs, strs, rdataVaddr32, textVaddr32, 0, code)) {
+        return false;
+    }
+    if (!ElfPatchBssRelocs(relocs, textVaddr32, bssVaddr32, code)) {
+        return false;
+    }
+    using var shstr = Arena.Scratch(1.KB);
+    X64PutU8(shstr, 0);
+    u32 nmRodata = shstr.UsedBytes;
+    ElfPutStrZ(shstr, ".rodata");
+    u32 nmText = shstr.UsedBytes;
+    ElfPutStrZ(shstr, ".text");
+    u32 nmBss = shstr.UsedBytes;
+    ElfPutStrZ(shstr, ".bss");
+    u32 nmShstr = shstr.UsedBytes;
+    ElfPutStrZ(shstr, ".shstrtab");
+    u32 shstrOff = AddU32(textOff, code.UsedBytes);
+    u32 shdrOff = X64AlignUpU32(AddU32(shstrOff, shstr.UsedBytes), 8);
+    bool good = X64PutU8(outBin, 127) && X64PutU8(outBin, 69) && X64PutU8(outBin, 76) && X64PutU8(outBin, 70);
+    good = good && X64PutU8(outBin, 2) && X64PutU8(outBin, 1) && X64PutU8(outBin, 1) && X64PutU8(outBin, 0);
+    good = good && X64PutU64(outBin, 0);
+    good = good && X64PutU16(outBin, 2) && X64PutU16(outBin, 62) && X64PutU32(outBin, 1);
+    good = good && X64PutU64(outBin, textVaddr32.ProvenTo<u64>());
+    good = good && X64PutU64(outBin, 64) && X64PutU64(outBin, shdrOff.ProvenTo<u64>());
+    good = good && X64PutU32(outBin, 0) && X64PutU16(outBin, 64) && X64PutU16(outBin, 56) && X64PutU16(outBin, 3);
+    good = good && X64PutU16(outBin, 64) && X64PutU16(outBin, 5) && X64PutU16(outBin, 4);
+    good = good && ElfEmitPhdr(outBin, 1, 4, 0, ElfBaseVaddr, AddU32(ElfRdataOff, rdataSize).ProvenTo<u64>(), 4_096);
+    good = good && ElfEmitPhdr(outBin, 1, 5, textOff.ProvenTo<u64>(), textVaddr32.ProvenTo<u64>(), code.UsedBytes.ProvenTo<u64>(), 4_096);
+    good = good && X64PutU32(outBin, 1) && X64PutU32(outBin, 6) && X64PutU64(outBin, 0) && X64PutU64(outBin, bssVaddr32.ProvenTo<u64>());
+    good = good && X64PutU64(outBin, bssVaddr32.ProvenTo<u64>()) && X64PutU64(outBin, 0) && X64PutU64(outBin, bssMemSz.ProvenTo<u64>()) && X64PutU64(outBin, 4_096);
+    good = good && X64PadArena(outBin, 256, 0);
+    if (rdata.UsedBytes > 0) {
+        good = good && ElfCopyArena(outBin, rdata);
+    } else {
+        good = good && X64PutU64(outBin, 0) && X64PutU64(outBin, 0);
+    }
+    good = good && X64PadArena(outBin, 4_096, 0);
+    good = good && ElfCopyArena(outBin, code);
+    good = good && ElfCopyArena(outBin, shstr);
+    good = good && X64PadArena(outBin, 8, 0);
+    good = good && ElfEmitShdr(outBin, 0, 0, 0, 0, 0, 0, 0);
+    good = good && ElfEmitShdr(outBin, nmRodata, 1, 2, rdataVaddr32.ProvenTo<u64>(), ElfRdataOff.ProvenTo<u64>(), rdataSize.ProvenTo<u64>(), 16);
+    good = good && ElfEmitShdr(outBin, nmText, 1, 6, textVaddr32.ProvenTo<u64>(), textOff.ProvenTo<u64>(), code.UsedBytes.ProvenTo<u64>(), 16);
+    good = good && ElfEmitShdr(outBin, nmBss, 8, 3, bssVaddr32.ProvenTo<u64>(), shstrOff.ProvenTo<u64>(), bssMemSz.ProvenTo<u64>(), 16);
+    good = good && ElfEmitShdr(outBin, nmShstr, 3, 0, 0, shstrOff.ProvenTo<u64>(), shstr.UsedBytes.ProvenTo<u64>(), 1);
+    return good && ObjElfVerify(outBin);
+}
+
 pub bool ObjElfVerify(in Arena bin) {
     if (bin.UsedBytes < 176) {
         return false;
@@ -267,7 +375,7 @@ pub bool ObjElfVerify(in Arena bin) {
     if (bin.ByteAt(4) != 2 || bin.ByteAt(5) != 1 || bin.ByteAt(16) != 2 || bin.ByteAt(18) != 62) {
         return false;
     }
-    return bin.ByteAt(56) == 2 && bin.ByteAt(57) == 0;
+    return (bin.ByteAt(56) == 2 || bin.ByteAt(56) == 3) && bin.ByteAt(57) == 0;
 }
 
 claim "P5.5 direct ELF64 builder policy" {

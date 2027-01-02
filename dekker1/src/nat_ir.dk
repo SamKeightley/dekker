@@ -1,0 +1,262 @@
+//! Stage 1 Native Tier-1 Self-Hosting Backend SoA Schema & Helpers (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatIr;
+
+using Dekker1.Token;
+
+pub const u8 NatTyVoid = 0;
+pub const u8 NatTyBool = 1;
+pub const u8 NatTyU8 = 2;
+pub const u8 NatTyU16 = 3;
+pub const u8 NatTyU32 = 4;
+pub const u8 NatTyU64 = 5;
+pub const u8 NatTyI8 = 6;
+pub const u8 NatTyI16 = 7;
+pub const u8 NatTyI32 = 8;
+pub const u8 NatTyI64 = 9;
+pub const u8 NatTyStr = 10;
+pub const u8 NatTyArena = 11;
+pub const u8 NatTyText = 12;
+pub const u8 NatTyTextId = 13;
+pub const u8 NatTyId = 14;
+pub const u8 NatTySliceRange = 15;
+pub const u8 NatTyStruct = 16;
+pub const u8 NatTyRegion = 17;
+pub const u8 NatTyEnum = 18;
+
+pub const u32 NatArenaBytes = 24;
+pub const u32 NatTextBytes = 56;
+pub const u32 NatRegionBytes = 32;
+pub const u32 NatBssBytes = 64;
+pub const u32 NatWin64ExtPrefix = 512;
+
+pub const u32 NatIatExitProcess = 0;
+pub const u32 NatIatGetStdHandle = 1;
+pub const u32 NatIatWriteFile = 2;
+pub const u32 NatIatVirtualAlloc = 3;
+pub const u32 NatIatVirtualFree = 4;
+pub const u32 NatIatCreateFileA = 5;
+pub const u32 NatIatReadFile = 6;
+pub const u32 NatIatCloseHandle = 7;
+pub const u32 NatIatGetCommandLineA = 8;
+
+pub const u8 NatRelocFn = 1;
+pub const u8 NatRelocRt = 2;
+pub const u8 NatRelocJmp = 3;
+pub const u8 NatRelocRdata = 4;
+pub const u8 NatRelocIat = 5;
+pub const u8 NatRelocBss = 6;
+
+pub struct NatConfig {
+    u8 TargetId;
+    u8 OutKind;
+    u8 OptSize;
+    u8 DebugLines;
+}
+
+pub struct NatReport {
+    bool Ok;
+    u32 FnCount;
+    u32 ReachFns;
+    u32 CodeBytes;
+    u32 RdataBytes;
+    u32 SuffixSaved;
+    u32 OutBytes;
+    u32 VerifyErrors;
+}
+
+pub struct NatRtOffs {
+    u32 Start;
+    u32 Trap;
+    u32 ArgCountFn;
+    u32 ArgAtFn;
+    u32 VmAlloc;
+    u32 VmFree;
+    u32 StrLen;
+    u32 StrByteAt;
+    u32 StrEq;
+    u32 OutStr;
+    u32 OutU64;
+    u32 AssertFn;
+    u32 FileRead;
+    u32 FileWrite;
+    u32 FileWriteArena;
+    u32 ArenaInit;
+    u32 ArenaFree;
+    u32 ArenaAppendByte;
+    u32 ArenaAppendStr;
+    u32 ArenaAppendU64;
+    u32 ArenaAsStr;
+    u32 ArenaByteAt;
+    u32 ArenaSetByte;
+    u32 ArenaPushU64;
+    u32 ArenaGetU64;
+    u32 TextInit;
+    u32 TextFree;
+    u32 TextIntern;
+    u32 TextInternSlice;
+    u32 TextGet;
+    u32 RegInit;
+    u32 RegFree;
+    u32 RegSpawn;
+    u32 RegSpawnTag;
+    u32 RegTryGet;
+    u32 RegTryGetAt;
+}
+
+[Static]
+pub region NatStructs[512] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 FieldFirst;
+    u32 FieldCount;
+    u32 ByteSize;
+    u32 Align;
+}
+
+[Static]
+pub region NatStructFields[8_192] {
+    TextId Name;
+    u8 TyKind;
+    u32 TyIdx;
+    u32 ByteOff;
+    u32 ByteSize;
+}
+
+[Static]
+pub region NatRegions[1_024] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 Cap;
+    u32 IsVariant;
+    u32 ColFirst;
+    u32 ColCount;
+    u32 EpochOff;
+    u32 TagOff;
+    u32 TotalBytes;
+}
+
+[Static]
+pub region NatRegionCols[16_384] {
+    TextId Name;
+    u8 TyKind;
+    u32 TyIdx;
+    u32 ElemBytes;
+    u32 ByteOff;
+}
+
+[Static]
+pub region NatEnums[64] {
+    TextId Name;
+    u32 ValFirst;
+    u32 ValCount;
+}
+
+[Static]
+pub region NatEnumVals[1_024] {
+    TextId Name;
+    u64 Val;
+}
+
+[Static]
+pub region NatConsts[1_024] {
+    TextId Name;
+    u8 TyKind;
+    u64 Val;
+}
+
+[Static]
+pub region NatFns[8_192] {
+    TextId Name;
+    u32 DeclSlot;
+    u32 ParamFirst;
+    u32 ParamCount;
+    u8 RetKind;
+    u32 RetIdx;
+    u32 RetSize;
+    u8 HasSret;
+    u8 Reachable;
+    u32 CodeOff;
+    u32 CodeLen;
+}
+
+[Static]
+pub region NatFnParams[32_768] {
+    TextId Name;
+    u8 TyKind;
+    u32 TyIdx;
+    u8 PassPtr;
+    u32 ByteSize;
+}
+
+[Static]
+pub region NatRelocs[524_288] {
+    u32 PatchOff;
+    u8 Kind;
+    u32 Target;
+    u32 Addend;
+}
+
+pub u32 NatAlignUp(u32 v, u32 a) {
+    if (a <= 1) {
+        return v;
+    }
+    u32 r = v % a;
+    if (r == 0) {
+        return v;
+    }
+    return AddU32(v, SubU32(a, r));
+}
+
+pub bool NatTyIsSigned(u8 k) {
+    return k >= NatTyI8 && k <= NatTyI64;
+}
+
+pub u32 NatTyScalarBytes(u8 k) {
+    if (k == NatTyBool || k == NatTyU8 || k == NatTyI8) {
+        return 1;
+    }
+    if (k == NatTyU16 || k == NatTyI16) {
+        return 2;
+    }
+    if (k == NatTyU32 || k == NatTyI32 || k == NatTyTextId || k == NatTyId) {
+        return 4;
+    }
+    if (k == NatTyU64 || k == NatTyI64 || k == NatTyStr || k == NatTySliceRange) {
+        return 8;
+    }
+    if (k == NatTyArena) {
+        return NatArenaBytes;
+    }
+    if (k == NatTyText) {
+        return NatTextBytes;
+    }
+    if (k == NatTyRegion) {
+        return NatRegionBytes;
+    }
+    return 8;
+}
+
+pub void NatAddReloc(NatRelocs rels, u32 patchOff, u8 kind, u32 target, u32 addend) {
+    if (rels.LiveCount >= 524_288) {
+        return;
+    }
+    var id = rels.Spawn();
+    if (rels.TryGet(id, out var r)) {
+        r.PatchOff = patchOff;
+        r.Kind = kind;
+        r.Target = target;
+        r.Addend = addend;
+    }
+}
+
+claim "P5.8 nat_ir policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
