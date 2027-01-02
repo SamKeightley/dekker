@@ -218,6 +218,166 @@ pub bool ObjPeBuildExecutable(
     return good && ObjPeVerify(outBin);
 }
 
+bool PeWriteKernel32ExtIatPrefix(Arena rdata) {
+    if (rdata.UsedBytes < 512) {
+        return false;
+    }
+    using var pfx = Arena.Scratch(1.KB);
+    bool good = X64PutU64(pfx, 4_320) && X64PutU64(pfx, 4_336) && X64PutU64(pfx, 4_352);
+    good = good && X64PutU64(pfx, 4_368) && X64PutU64(pfx, 4_384) && X64PutU64(pfx, 4_400);
+    good = good && X64PutU64(pfx, 4_416) && X64PutU64(pfx, 4_432) && X64PutU64(pfx, 4_448) && X64PutU64(pfx, 0);
+    good = good && X64PutU32(pfx, 4_216) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 4_296) && X64PutU32(pfx, 4_096);
+    good = good && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0);
+    good = good && X64PutU64(pfx, 4_320) && X64PutU64(pfx, 4_336) && X64PutU64(pfx, 4_352);
+    good = good && X64PutU64(pfx, 4_368) && X64PutU64(pfx, 4_384) && X64PutU64(pfx, 4_400);
+    good = good && X64PutU64(pfx, 4_416) && X64PutU64(pfx, 4_432) && X64PutU64(pfx, 4_448) && X64PutU64(pfx, 0);
+    good = good && PePutStrZ(pfx, "KERNEL32.dll") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "ExitProcess") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "GetStdHandle") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "WriteFile") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "VirtualAlloc") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "VirtualFree") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "CreateFileA") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "ReadFile") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "CloseHandle") && X64PadArena(pfx, 16, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "GetCommandLineA") && X64PadArena(pfx, 8, 0);
+    if (!good || pfx.UsedBytes > 512) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pfx.UsedBytes) {
+        rdata.SetByte(i, pfx.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool PePatchBssRelocs(in X64Relocs relocs, u32 textRva, u32 bssRva, Arena code) {
+    u32 i = 0;
+    while (i < relocs.LiveCount) {
+        if (relocs.TryGetAt(i, out var r)) {
+            if (r.TargetKind == X64RelocBss) {
+                u32 nextRip = textRva +% r.PatchOff +% 4;
+                u32 tgt = bssRva +% r.Addend;
+                if (!X64PatchU32Le(code, r.PatchOff, tgt -% nextRip)) {
+                    return false;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub u32 ObjPeRdataRva() {
+    return PeRdataRva;
+}
+
+pub u32 ObjPeTextRva(u32 rdataBytes) {
+    return X64AlignUpU32(AddU32(PeRdataRva, rdataBytes), 4_096);
+}
+
+pub u32 ObjPeBssRva(u32 rdataBytes, u32 codeBytes) {
+    return X64AlignUpU32(AddU32(ObjPeTextRva(rdataBytes), codeBytes), 4_096);
+}
+
+pub bool ObjPeBuildExecutableEx(
+    X64Config cfg,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    u32 bssBytes,
+    u32 extIat,
+    Arena rdata,
+    Arena code,
+    Arena outBin,
+) {
+    if (bssBytes == 0 && extIat == 0) {
+        return ObjPeBuildExecutable(cfg, relocs, strs, lines, rdata, code, outBin);
+    }
+    outBin.Reset();
+    u32 iatBytes = 32;
+    u32 idtRva = 4_128;
+    if (extIat != 0) {
+        iatBytes = 80;
+        idtRva = 4_176;
+        if (!PeWriteKernel32ExtIatPrefix(rdata)) {
+            return false;
+        }
+    } else if (!PeWriteKernel32IatPrefix(rdata)) {
+        return false;
+    }
+    u32 rdataVSize = rdata.UsedBytes;
+    u32 rdataRawSize = X64AlignUpU32(rdataVSize, 512);
+    u32 textRva = X64AlignUpU32(AddU32(PeRdataRva, rdataVSize), 4_096);
+    u32 textVSize = code.UsedBytes;
+    if (textVSize == 0) {
+        return false;
+    }
+    u32 textRawSize = X64AlignUpU32(textVSize, 512);
+    u32 textRawPtr = AddU32(512, rdataRawSize);
+    u32 bssRva = X64AlignUpU32(AddU32(textRva, textVSize), 4_096);
+    u32 bssVSize = X64AlignUpU32(bssBytes, 4_096);
+    u32 nSec = 2;
+    u32 sizeOfImage = bssRva;
+    if (bssBytes > 0) {
+        nSec = 3;
+        sizeOfImage = X64AlignUpU32(AddU32(bssRva, bssVSize), 4_096);
+    }
+    if (!X64PatchDataAndIatRelocs(relocs, strs, PeRdataRva, textRva, PeRdataRva, code)) {
+        return false;
+    }
+    if (bssBytes > 0 && !PePatchBssRelocs(relocs, textRva, bssRva, code)) {
+        return false;
+    }
+    bool good = X64PutU8(outBin, 77) && X64PutU8(outBin, 90);
+    u32 z = 2;
+    while (z < 60) {
+        good = good && X64PutU8(outBin, 0);
+        z = AddU32(z, 1);
+    }
+    good = good && X64PutU32(outBin, 128);
+    z = 64;
+    while (z < 128) {
+        good = good && X64PutU8(outBin, 0);
+        z = AddU32(z, 1);
+    }
+    good = good && X64PutU8(outBin, 80) && X64PutU8(outBin, 69) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0);
+    good = good && X64PutU16(outBin, 34_404) && X64PutU16(outBin, nSec) && X64PutU32(outBin, 0);
+    good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 0) && X64PutU16(outBin, 240) && X64PutU16(outBin, 34);
+    good = good && X64PutU16(outBin, 523) && X64PutU8(outBin, 1) && X64PutU8(outBin, 0);
+    good = good && X64PutU32(outBin, textRawSize) && X64PutU32(outBin, rdataRawSize) && X64PutU32(outBin, bssVSize);
+    good = good && X64PutU32(outBin, textRva) && X64PutU32(outBin, textRva);
+    good = good && X64PutU64(outBin, PeImageBase) && X64PutU32(outBin, 4_096) && X64PutU32(outBin, 512);
+    good = good && X64PutU16(outBin, 6) && X64PutU16(outBin, 0) && X64PutU16(outBin, 0) && X64PutU16(outBin, 0);
+    good = good && X64PutU16(outBin, 6) && X64PutU16(outBin, 0) && X64PutU32(outBin, 0);
+    good = good && X64PutU32(outBin, sizeOfImage) && X64PutU32(outBin, 512) && X64PutU32(outBin, 0);
+    good = good && X64PutU16(outBin, 3) && X64PutU16(outBin, 256);
+    good = good && X64PutU64(outBin, 1_048_576) && X64PutU64(outBin, 4_096);
+    good = good && X64PutU64(outBin, 1_048_576) && X64PutU64(outBin, 4_096);
+    good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 16);
+    u32 di = 0;
+    while (di < 16) {
+        if (di == 1) {
+            good = good && X64PutU32(outBin, idtRva) && X64PutU32(outBin, 40);
+        } else if (di == 12) {
+            good = good && X64PutU32(outBin, PeRdataRva) && X64PutU32(outBin, iatBytes);
+        } else {
+            good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 0);
+        }
+        di = AddU32(di, 1);
+    }
+    good = good && PeEmitSectionHdr(outBin, ".rdata", rdataVSize, PeRdataRva, rdataRawSize, 512, 1_073_741_888);
+    good = good && PeEmitSectionHdr(outBin, ".text", textVSize, textRva, textRawSize, textRawPtr, 1_610_612_768);
+    if (bssBytes > 0) {
+        good = good && PeEmitSectionHdr(outBin, ".bss", bssVSize, bssRva, 0, 0, 3_221_225_600);
+    }
+    good = good && X64PadArena(outBin, 512, 0);
+    good = good && PeCopyArena(outBin, rdata) && X64PadArena(outBin, 512, 0);
+    good = good && PeCopyArena(outBin, code) && X64PadArena(outBin, 512, 0);
+    return good && ObjPeVerify(outBin);
+}
+
 pub bool ObjPeVerify(in Arena bin) {
     if (bin.UsedBytes < 1_024 || (bin.UsedBytes % 512) != 0) {
         return false;
