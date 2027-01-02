@@ -241,6 +241,10 @@ pub bool NatLayoutBuild(
                     if (!params.TryGetAt(curP, out var pr)) {
                         break;
                     }
+                    if (pr.ParamMode == 5) {
+                        curP = pr.NextParam;
+                        continue;
+                    }
                     NatTyRef ptr = NatResolveTy(text, enums, structs, regs, pr.TypeName);
                     u8 passPtr = 0;
                     if (
@@ -250,6 +254,9 @@ pub bool NatLayoutBuild(
                         || (ptr.Kind == NatTyStruct && ptr.ByteSize > 8)
                     ) {
                         passPtr = 1;
+                    }
+                    if (pr.ParamMode == 2 || pr.ParamMode == 3) {
+                        passPtr = 2;
                     }
                     var pid = fnParams.Spawn();
                     if (fnParams.TryGet(pid, out var fp)) {
