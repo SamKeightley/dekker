@@ -675,7 +675,6 @@ bool AppSafeAppendStr(Arena dst, str s) {
 }
 
 bool AppExtractHeaderArg(str arg, Arena outBuf) {
-    outBuf.Reset();
     u32 n = StrLen(arg);
     if (n <= 9) {
         return false;
@@ -699,6 +698,7 @@ bool AppExtractHeaderArg(str arg, Arena outBuf) {
     ) {
         return false;
     }
+    outBuf.Reset();
     u32 i = 9;
     u32 cap = outBuf.CapacityBytes;
     while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {

@@ -97,30 +97,32 @@ void EncModRmSibDisp(Arena c, u8 reg, u8 baseReg, i32 disp) {
     }
 }
 
+pub void NatEncMovImmU64(Arena c, u8 reg, u64 val) {
+    if (val == 0) {
+        if (reg >= 8) { X64PutU8(c, EncRex(false, reg, 0, reg)); }
+        X64PutU8(c, 49);
+        X64PutU8(c, EncModRm(3, reg, reg));
+        return;
+    }
+    if (val <= 4_294_967_295) {
+        EncMovImm32(c, reg, val.ClampTo<u32>());
+        return;
+    }
+    EncMovImm64(c, reg, val);
+}
+
 pub void NatEncLoadMemDisp(Arena c, u8 dstReg, u8 baseReg, i32 disp, u32 size, bool isSigned) {
     if (size == 1) {
-        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
+        if (isSigned || dstReg >= 8 || baseReg >= 8) { X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg)); }
         X64PutU8(c, 15);
-        if (isSigned) {
-            X64PutU8(c, 190);
-        } else {
-            X64PutU8(c, 182);
-        }
+        if (isSigned) { X64PutU8(c, 190); } else { X64PutU8(c, 182); }
     } else if (size == 2) {
-        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
+        if (isSigned || dstReg >= 8 || baseReg >= 8) { X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg)); }
         X64PutU8(c, 15);
-        if (isSigned) {
-            X64PutU8(c, 191);
-        } else {
-            X64PutU8(c, 183);
-        }
+        if (isSigned) { X64PutU8(c, 191); } else { X64PutU8(c, 183); }
     } else if (size == 4) {
-        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
-        if (isSigned) {
-            X64PutU8(c, 99);
-        } else {
-            X64PutU8(c, 139);
-        }
+        if (isSigned || dstReg >= 8 || baseReg >= 8) { X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg)); }
+        if (isSigned) { X64PutU8(c, 99); } else { X64PutU8(c, 139); }
     } else {
         X64PutU8(c, EncRex(true, dstReg, 0, baseReg));
         X64PutU8(c, 139);
@@ -130,18 +132,14 @@ pub void NatEncLoadMemDisp(Arena c, u8 dstReg, u8 baseReg, i32 disp, u32 size, b
 
 pub void NatEncStoreMemDisp(Arena c, u8 baseReg, i32 disp, u8 srcReg, u32 size) {
     if (size == 1) {
-        X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
+        if (srcReg >= 4 || baseReg >= 8) { X64PutU8(c, EncRex(false, srcReg, 0, baseReg)); }
         X64PutU8(c, 136);
     } else if (size == 2) {
         X64PutU8(c, 102);
-        if (srcReg >= 8 || baseReg >= 8) {
-            X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
-        }
+        if (srcReg >= 8 || baseReg >= 8) { X64PutU8(c, EncRex(false, srcReg, 0, baseReg)); }
         X64PutU8(c, 137);
     } else if (size == 4) {
-        if (srcReg >= 8 || baseReg >= 8) {
-            X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
-        }
+        if (srcReg >= 8 || baseReg >= 8) { X64PutU8(c, EncRex(false, srcReg, 0, baseReg)); }
         X64PutU8(c, 137);
     } else {
         X64PutU8(c, EncRex(true, srcReg, 0, baseReg));
