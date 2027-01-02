@@ -1234,7 +1234,7 @@ fn fractional_part(value: Rat) -> Option<Rat> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::rat::{LinConstraintKind, NamedLinConstraint, Rat};
+    use super::super::rat::{LinConstraintKind, NamedLinConstraint, Rat};
 
     fn le(id: usize, constant: i128, terms: &[(&str, i128)]) -> NamedLinConstraint {
         let mut coeffs = BTreeMap::new();
