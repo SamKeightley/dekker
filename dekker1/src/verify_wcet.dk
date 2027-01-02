@@ -271,7 +271,8 @@ void WcetPutU64(Arena dst, u64 val) {
         X64PutU8(dst, 48);
         return;
     }
-    u64 div = 10_000_000_000_000_000_000;
+    u64 div = 1_000_000_000_000_000_000;
+    div = div *% 10;
     bool started = false;
     while (div > 0) {
         u64 d = (val / div) % 10;
