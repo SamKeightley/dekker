@@ -1,0 +1,246 @@
+//! Stage 1 Linux x86-64 Direct-Syscall Native Runtime & CF=1 Stubs (P5.4).
+//!
+//! Emits demand-pruned x86-64 SysV direct-syscall runtime primitives (zero libc,
+//! zero dynamic linker), compact B7 trap stubs, S5 64B crash breadcrumb handler,
+//! and CF=1 error-ABI return sequences into the target code arena.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RtLinuxX64;
+
+using Dekker1.OptIr;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+const u64 SysvClobber = 2_051;
+
+const u32 RtMaskIoExt = 128;
+
+bool HasBit(u32 mask, u8 bit) {
+    return (mask & bit.ProvenTo<u32>()) != 0;
+}
+
+bool B2(Arena c, u8 a, u8 b) {
+    return RtEmitByte(c, a) && RtEmitByte(c, b);
+}
+
+bool Op32(Arena c, u8 op, u32 imm) {
+    return RtEmitByte(c, op) && RtEmitU32Le(c, imm);
+}
+
+bool Sys(Arena c, u32 nr) {
+    return Op32(c, 184, nr) && B2(c, 15, 5);
+}
+
+bool SysRet(Arena c, u32 nr, u8 ea) {
+    if (!Sys(c, nr)) {
+        return false;
+    }
+    if (ea == RtErrAbiCarryFlag) {
+        // cmp rax, -4095; cmc; ret (CF=1 on Linux -errno)
+        return B2(c, 72, 61) && RtEmitU32Le(c, 4_294_963_201) && B2(c, 245, 195);
+    }
+    return RtEmitByte(c, 195);
+}
+
+bool Rec(RtSymbols s, Arena c, Text t, u8 id, u8 cls, u8 argc, u32 off, u32 nr, str nm) {
+    var h = s.Spawn();
+    if (!s.TryGet(h, out var row)) {
+        return false;
+    }
+    row.SymId = id;
+    row.ClassBit = cls;
+    row.TargetId = RtTargetLinuxX64;
+    row.Reachable = 1;
+    row.AbiKind = 0;
+    row.ArgCount = argc;
+    row.CodeOff = off;
+    row.CodeBytes = c.UsedBytes -% off;
+    row.SyscallNr = nr;
+    row.IatSlot = u32.MaxValue;
+    row.ClobberGprMask = SysvClobber;
+    row.Name = t.Intern(nm);
+    return true;
+}
+
+bool EmitStart(Arena c) {
+    // xor ebp,ebp; mov rdi,[rsp]; lea rsi,[rsp+8]; and rsp,-16; call main; exit_group(231); ud2
+    bool r = B2(c, 49, 237) && B2(c, 72, 139) && B2(c, 60, 36);
+    r = r && B2(c, 72, 141) && B2(c, 116, 36) && RtEmitByte(c, 8);
+    r = r && B2(c, 72, 131) && B2(c, 228, 240);
+    r = r && Op32(c, 232, 0) && B2(c, 137, 199);
+    return r && Sys(c, 231) && B2(c, 15, 11);
+}
+
+bool EmitBreadcrumb(Arena c) {
+    // Save callee regs + 160B stack frame (64B S5 breadcrumb + 82B ASCII line, 230B total)
+    bool r = B2(c, 85, 83) && B2(c, 65, 84) && B2(c, 65, 85);
+    r = r && B2(c, 72, 129) && Op32(c, 236, 160);
+
+    // Write 64B S5 header (magic, rdi/rsi/rdx) and zero-fill payload via rep stosq
+    r = r && B2(c, 199, 4) && RtEmitByte(c, 36) && RtEmitU32Le(c, RtBreadcrumbMagic);
+    r = r && B2(c, 72, 137) && B2(c, 124, 36) && RtEmitByte(c, 8);
+    r = r && B2(c, 72, 137) && B2(c, 116, 36) && RtEmitByte(c, 16);
+    r = r && B2(c, 72, 137) && B2(c, 84, 36) && RtEmitByte(c, 24);
+    r = r && B2(c, 49, 192) && Op32(c, 185, 16);
+    r = r && B2(c, 72, 141) && B2(c, 124, 36) && RtEmitByte(c, 32);
+    r = r && B2(c, 243, 72) && RtEmitByte(c, 171);
+
+    // Format fixed-length S5 diagnostic line at [rsp+64..146]
+    u32 i = 0;
+    while (r && i < 16) {
+        u8 off = (64 + (i * 4)).ClampTo<u8>();
+        r = B2(c, 72, 199) && B2(c, 68, 36) && RtEmitByte(c, off) && RtEmitU32Le(c, 542_133_060);
+        i += 1;
+    }
+
+    // write(fd=2, rsp+64, 82); exit_group(134); ud2
+    r = r && Op32(c, 191, 2) && B2(c, 72, 141) && B2(c, 116, 36) && RtEmitByte(c, 64);
+    r = r && Op32(c, 186, RtBreadcrumbLineLen) && Sys(c, 1);
+    return r && Op32(c, 191, 134) && Sys(c, 231) && B2(c, 15, 11);
+}
+
+bool EmitMmap(Arena c, u32 prot, u32 flags, u8 ea) {
+    // mov r10d, flags; mov edx, prot; mov r8d, -1; xor r9d, r9d; mmap(9)
+    bool r = B2(c, 65, 186) && RtEmitU32Le(c, flags);
+    r = r && Op32(c, 186, prot) && B2(c, 65, 184) && RtEmitU32Le(c, u32.MaxValue);
+    return r && B2(c, 69, 49) && RtEmitByte(c, 201) && SysRet(c, 9, ea);
+}
+
+bool EmitFs(Arena c, u32 rwNr, u8 ea) {
+    // openat(257) -> read(0)/write(1) -> close(3)
+    bool r = Sys(c, 257) && B2(c, 137, 199) && Sys(c, rwNr);
+    r = r && B2(c, 72, 137) && RtEmitByte(c, 195);
+    return r && Sys(c, 3) && B2(c, 72, 137) && B2(c, 216, 195) && ea <= 1;
+}
+
+bool EmitS(RtSymbols s, Arena c, Text t, u8 id, u8 cls, u8 argc, u32 nr, u8 ea, str nm) {
+    u32 off = c.UsedBytes;
+    bool r = false;
+    if (nr == 0) {
+        r = B2(c, 49, 192) && RtEmitByte(c, 195);
+    } else {
+        r = SysRet(c, nr, ea);
+    }
+    return r && Rec(s, c, t, id, cls, argc, off, nr, nm);
+}
+
+pub bool RtLinuxX64Emit(
+    u32 reachMask,
+    u8 stubMode,
+    u8 errAbi,
+    RtSymbols syms,
+    Arena code,
+    Text text,
+) {
+    bool r = true;
+    if (HasBit(reachMask, RtMaskCore)) {
+        u32 o0 = code.UsedBytes;
+        r = r && EmitStart(code) && Rec(syms, code, text, RtSymStart, RtMaskCore, 0, o0, 231, "_start");
+        u32 o1 = code.UsedBytes;
+        r = r && Sys(code, 231) && B2(code, 15, 11);
+        r = r && Rec(syms, code, text, RtSymExit, RtMaskCore, 1, o1, 231, "rt_exit");
+    }
+    if (HasBit(reachMask, RtMaskTrap)) {
+        u32 ob = code.UsedBytes;
+        r = r && EmitBreadcrumb(code);
+        r = r && Rec(syms, code, text, RtSymTrapBreadcrumb, RtMaskTrap, 1, ob, 1, "rt_trap_breadcrumb");
+        u32 ol = code.UsedBytes;
+        r = r && Op32(code, 184, stubMode.ProvenTo<u32>()) && RtEmitByte(code, 195);
+        r = r && Rec(syms, code, text, RtSymTrapLookup, RtMaskTrap, 1, ol, 0, "rt_trap_lookup");
+    }
+    if (HasBit(reachMask, RtMaskIo)) {
+        r = r && EmitS(syms, code, text, RtSymWriteBytes, RtMaskIo, 3, 1, errAbi, "rt_write_bytes");
+    }
+    if ((reachMask & RtMaskIoExt) != 0) {
+        r = r && EmitS(syms, code, text, RtSymWriteU64, RtMaskIo, 2, 1, errAbi, "rt_write_u64");
+        r = r && EmitS(syms, code, text, RtSymWriteI64, RtMaskIo, 2, 1, errAbi, "rt_write_i64");
+        r = r && EmitS(syms, code, text, RtSymCliArgc, RtMaskIo, 0, 0, errAbi, "rt_cli_argc");
+        r = r && EmitS(syms, code, text, RtSymCliArgv, RtMaskIo, 1, 0, errAbi, "rt_cli_argv");
+    }
+    if (HasBit(reachMask, RtMaskRegion)) {
+        u32 orv = code.UsedBytes;
+        r = r && EmitMmap(code, 0, 34, errAbi);
+        r = r && Rec(syms, code, text, RtSymVmReserve, RtMaskRegion, 2, orv, 9, "vm_reserve");
+        r = r && EmitS(syms, code, text, RtSymVmCommit, RtMaskRegion, 2, 10, errAbi, "vm_commit");
+        r = r && EmitS(syms, code, text, RtSymVmProtect, RtMaskRegion, 3, 10, errAbi, "vm_protect");
+        r = r && EmitS(syms, code, text, RtSymVmRelease, RtMaskRegion, 2, 11, errAbi, "vm_release");
+        r = r && EmitS(syms, code, text, RtSymRegionInit, RtMaskRegion, 3, 9, errAbi, "region_init");
+        r = r && EmitS(syms, code, text, RtSymRegionSpawn, RtMaskRegion, 1, 0, errAbi, "region_spawn");
+        r = r && EmitS(syms, code, text, RtSymRegionTryGet, RtMaskRegion, 2, 0, errAbi, "region_try_get");
+    }
+    if (HasBit(reachMask, RtMaskArenaText)) {
+        r = r && EmitS(syms, code, text, RtSymArenaInit, RtMaskArenaText, 2, 9, errAbi, "arena_init");
+        r = r && EmitS(syms, code, text, RtSymTextInit, RtMaskArenaText, 2, 9, errAbi, "text_init");
+    }
+    if (HasBit(reachMask, RtMaskFs)) {
+        u32 ofr = code.UsedBytes;
+        r = r && EmitFs(code, 0, errAbi);
+        r = r && Rec(syms, code, text, RtSymFsRead, RtMaskFs, 3, ofr, 257, "fs_read");
+        u32 ofw = code.UsedBytes;
+        r = r && EmitFs(code, 1, errAbi);
+        r = r && Rec(syms, code, text, RtSymFsWrite, RtMaskFs, 3, ofw, 1, "fs_write");
+    }
+    if (HasBit(reachMask, RtMaskPar)) {
+        r = r && EmitS(syms, code, text, RtSymParInit, RtMaskPar, 2, 56, errAbi, "par_init");
+        r = r && EmitS(syms, code, text, RtSymParDispatch, RtMaskPar, 3, 202, errAbi, "par_dispatch");
+    }
+    return r;
+}
+
+pub u32 RtLinuxX64EmitTrapStub(u8 trapCode, u8 stubMode, u32 bcHandlerOff, Arena code) {
+    if (stubMode == RtStubBare) {
+        if (!B2(code, 15, 11)) {
+            return 0;
+        }
+        return 2;
+    }
+    if (stubMode == RtStubShared) {
+        if (!B2(code, 106, trapCode) || !B2(code, 235, 0)) {
+            return 0;
+        }
+        return 4;
+    }
+    u32 nextPc = code.UsedBytes +% 5;
+    u32 rel = bcHandlerOff -% nextPc;
+    if (!Op32(code, 232, rel)) {
+        return 0;
+    }
+    return 5;
+}
+
+pub u32 RtLinuxX64EmitCarryRet(bool isErr, Arena code) {
+    if (isErr) {
+        if (!B2(code, 249, 195)) {
+            return 0;
+        }
+        return 2;
+    }
+    if (!B2(code, 248, 195)) {
+        return 0;
+    }
+    return 2;
+}
+
+pub u32 RtLinuxX64BreadcrumbBytes(in RtSymbols syms) {
+    u32 count = syms.LiveCount;
+    u32 i = 0;
+    while (i < count) {
+        if (syms.TryGetAt(i, out var row)) {
+            if (row.SymId == RtSymTrapBreadcrumb && row.TargetId == RtTargetLinuxX64) {
+                return row.CodeBytes;
+            }
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+claim "P5.4 Linux x86-64 native runtime policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
