@@ -306,6 +306,226 @@ CtScanResult CtScanX64Code(in Arena code, u32 fnOff, u32 fnBytes) {
     };
 }
 
+pub CtIsaReport CtIsaVerifyModule(
+    u8 targetId,
+    u32 modCtPolicy,
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in Attrs attrs,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in X64FnOffsets fnOffs,
+    in Arena code,
+    in Text text,
+) {
+    u32 ctFnCnt = 0;
+    u32 lirChecked = 0;
+    u32 machScanned = 0;
+    u32 machWhite = 0;
+    u32 machBanned = 0;
+    u32 vErrs = 0;
+    u32 firstErr = CtErrOk;
+    u32 firstFn = u32.MaxValue;
+    u32 firstOff = 0;
+    bool isArm64 = targetId == RtTargetLinuxArm64 || targetId == RtTargetMacosArm64;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u8 reach = 0;
+        u32 dSlot = u32.MaxValue;
+        u32 bFirst = 0;
+        u32 bCount = 0;
+        u32 vFirst = 0;
+        u32 vCount = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            reach = fn.Reachable;
+            dSlot = fn.DeclSlot;
+            bFirst = fn.BlockFirst;
+            bCount = fn.BlockCount;
+            vFirst = fn.VRegFirst;
+            vCount = fn.VRegCount;
+        }
+        u32 secMask = 0;
+        if (reach != 0) {
+            secMask = CtFnSecretMask(modCtPolicy, decls, params, typeNodes, attrs, text, dSlot);
+        }
+        if (reach != 0 && secMask != 0) {
+            ctFnCnt = AddU32(ctFnCnt, 1);
+            using var tb = CtVRegTaint.Init();
+            u32 vCap = vCount;
+            if (vCap > 1_024) {
+                vCap = 1_024;
+            }
+            u32 vi = 0;
+            while (vi < vCap) {
+                var tid = tb.Spawn();
+                if (tb.TryGet(tid, out var tr)) {
+                    tr.Tainted = 0;
+                }
+                vi = AddU32(vi, 1);
+            }
+            u32 bi = 0;
+            while (bi < bCount) {
+                if (blocks.TryGetAt(AddU32(bFirst, bi), out var blk)) {
+                    u32 ii = 0;
+                    while (ii < blk.InstCount) {
+                        if (insts.TryGetAt(AddU32(blk.InstFirst, ii), out var ins)) {
+                            lirChecked = AddU32(lirChecked, 1);
+                            u8 op = ins.Op;
+                            if (op == LirOpParam) {
+                                if (ins.SrcA < 32 && (secMask & (1 << ins.SrcA)) != 0) {
+                                    CtSetTaint(tb, vFirst, ins.DstVReg, 1);
+                                }
+                            } else if (
+                                (op >= LirOpSDiv && op <= LirOpURem)
+                                || (op >= LirOpSDivTrap && op <= LirOpURemTrap)
+                                || op == LirOpFDiv
+                            ) {
+                                vErrs = AddU32(vErrs, 1);
+                                if (firstErr == CtErrOk) {
+                                    firstErr = CtErrVarLatencyDiv;
+                                    firstFn = fi;
+                                }
+                            } else if (op == LirOpCondBr) {
+                                if (CtGetTaint(tb, vFirst, ins.SrcA) != 0) {
+                                    vErrs = AddU32(vErrs, 1);
+                                    if (firstErr == CtErrOk) {
+                                        firstErr = CtErrSecretBranch;
+                                        firstFn = fi;
+                                    }
+                                }
+                            } else if (
+                                op == LirOpLoad
+                                || op == LirOpLoadCol
+                                || op == LirOpStore
+                                || op == LirOpStoreCol
+                            ) {
+                                if (CtGetTaint(tb, vFirst, ins.SrcA) != 0) {
+                                    vErrs = AddU32(vErrs, 1);
+                                    if (firstErr == CtErrOk) {
+                                        firstErr = CtErrSecretMemIndex;
+                                        firstFn = fi;
+                                    }
+                                }
+                            } else if (ins.DstVReg != u32.MaxValue) {
+                                u8 tA = CtGetTaint(tb, vFirst, ins.SrcA);
+                                u8 tB = CtGetTaint(tb, vFirst, ins.SrcB);
+                                if (tA != 0 || tB != 0) {
+                                    CtSetTaint(tb, vFirst, ins.DstVReg, 1);
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+            if (fi < fnOffs.LiveCount) {
+                if (fnOffs.TryGetAt(fi, out var fo)) {
+                    if (fo.CodeBytes > 0) {
+                        CtScanResult sr = CtScanResult {
+                            Scanned = 0,
+                            Whitelisted = 0,
+                            Banned = 0,
+                            FirstErr = CtErrOk,
+                            FirstOff = 0,
+                        };
+                        if (isArm64) {
+                            sr = CtScanArm64Code(code, fo.CodeOff, fo.CodeBytes);
+                        } else {
+                            sr = CtScanX64Code(code, fo.CodeOff, fo.CodeBytes);
+                        }
+                        machScanned = AddU32(machScanned, sr.Scanned);
+                        machWhite = AddU32(machWhite, sr.Whitelisted);
+                        machBanned = AddU32(machBanned, sr.Banned);
+                        if (sr.Banned > 0) {
+                            vErrs = AddU32(vErrs, sr.Banned);
+                            if (firstErr == CtErrOk) {
+                                firstErr = sr.FirstErr;
+                                firstFn = fi;
+                                firstOff = sr.FirstOff;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u8 modFlag = 0;
+    if (modCtPolicy != 0) {
+        modFlag = 1;
+    }
+    return CtIsaReport {
+        Ok = vErrs == 0,
+        TargetId = targetId,
+        ModuleCtPolicy = modFlag,
+        CtFnCount = ctFnCnt,
+        LirOpsChecked = lirChecked,
+        MachineInsnsScanned = machScanned,
+        WhitelistedInsns = machWhite,
+        BannedInsns = machBanned,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+        FirstErrFn = firstFn,
+        FirstErrOff = firstOff,
+    };
+}
+
+void CtPutStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes <= dst.CapacityBytes && SubU32(dst.CapacityBytes, dst.UsedBytes) >= n) {
+        dst.AppendStr(s);
+    }
+}
+
+void CtPutU32(Arena dst, u32 val) {
+    if (val == 0) {
+        X64PutU8(dst, 48);
+        return;
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 d = (val / div) % 10;
+        if (d != 0 || started) {
+            started = true;
+            X64PutU8(dst, AddU32(48, d).ClampTo<u8>());
+        }
+        div = div / 10;
+    }
+}
+
+pub bool CtIsaFormatReportJson(CtIsaReport rep, Arena dst) {
+    CtPutStr(dst, "{\"ok\":");
+    if (rep.Ok) {
+        CtPutStr(dst, "true");
+    } else {
+        CtPutStr(dst, "false");
+    }
+    CtPutStr(dst, ",\"target\":\"");
+    CtPutStr(dst, RtTargetName(rep.TargetId));
+    CtPutStr(dst, "\",\"module_ct_policy\":");
+    CtPutU32(dst, rep.ModuleCtPolicy.ProvenTo<u32>());
+    CtPutStr(dst, ",\"ct_fns\":");
+    CtPutU32(dst, rep.CtFnCount);
+    CtPutStr(dst, ",\"lir_ops_checked\":");
+    CtPutU32(dst, rep.LirOpsChecked);
+    CtPutStr(dst, ",\"machine_insns_scanned\":");
+    CtPutU32(dst, rep.MachineInsnsScanned);
+    CtPutStr(dst, ",\"whitelisted_insns\":");
+    CtPutU32(dst, rep.WhitelistedInsns);
+    CtPutStr(dst, ",\"banned_insns\":");
+    CtPutU32(dst, rep.BannedInsns);
+    CtPutStr(dst, ",\"verify_errors\":");
+    CtPutU32(dst, rep.VerifyErrors);
+    CtPutStr(dst, ",\"first_err_kind\":");
+    CtPutU32(dst, rep.FirstErrKind);
+    CtPutStr(dst, "}");
+    return dst.UsedBytes < dst.CapacityBytes;
+}
+
 claim "P5.7 constant-time ISA whitelist verifier policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
