@@ -40,6 +40,18 @@ pub void NrtPatchJ8(Arena c, u32 dispOff, u32 targetOff) {
     c.SetByte(dispOff, (rel & 255).ClampTo<u8>());
 }
 
+pub void NrtPatchU32(Arena c, u32 off, u32 val) {
+    c.SetByte(off, (val & 255).ClampTo<u8>());
+    c.SetByte(AddU32(off, 1), ((val >> 8) & 255).ClampTo<u8>());
+    c.SetByte(AddU32(off, 2), ((val >> 16) & 255).ClampTo<u8>());
+    c.SetByte(AddU32(off, 3), ((val >> 24) & 255).ClampTo<u8>());
+}
+
+pub void NrtPatchJ32(Arena c, u32 dispOff, u32 targetOff) {
+    i64 rel = targetOff.ProvenTo<i64>() - (AddU32(dispOff, 4)).ProvenTo<i64>();
+    NrtPatchU32(c, dispOff, (rel & 4_294_967_295).ClampTo<u32>());
+}
+
 pub u32 NrtJ8(Arena c, u8 op) {
     X64PutU8(c, op);
     u32 d = c.UsedBytes;
@@ -151,8 +163,9 @@ pub NatRtOffs NatRtEmitLinuxCore(Arena c, NatRelocs rels, out u32 outWrAllOff) {
     NrtRipOpBss(c, rels, 72, 139, 5, 0);
     EncRet(c);
 
-    // rt_arg_at(rdi=idx) -> str (returns "" if OOB)
+    // rt_arg_at(edi=idx) -> str (returns "" if OOB)
     o.ArgAtFn = c.UsedBytes;
+    NrtB2(c, 137, 255);
     NrtRipOpBss(c, rels, 72, 59, 61, 0);
     u32 jOob = NrtJ8(c, 115);
     NrtRipOpBss(c, rels, 72, 139, 5, 8);
