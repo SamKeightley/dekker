@@ -1,0 +1,292 @@
+//! Stage 1 Native Tier-1 x86-64 Module Orchestrator, .rdata & Direct Reloc Linker (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatX64Mod;
+
+using Dekker1.Ast;
+using Dekker1.C23Helpers;
+using Dekker1.DirEffects;
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.NatIr;
+using Dekker1.NatLayout;
+using Dekker1.NatRtDataX64;
+using Dekker1.NatRtTrX64;
+using Dekker1.NatRtWin64;
+using Dekker1.NatRtX64;
+using Dekker1.NatX64Call;
+using Dekker1.NatX64Enc;
+using Dekker1.NatX64Expr;
+using Dekker1.NatX64Lval;
+using Dekker1.NatX64Stmt;
+using Dekker1.ObjElf;
+using Dekker1.ObjPe;
+using Dekker1.OptIr;
+using Dekker1.Token;
+
+u8 HexVal(u8 ch) {
+    if (ch >= 48 && ch <= 57) { return (ch.ProvenTo<u32>() - 48).ClampTo<u8>(); }
+    if (ch >= 65 && ch <= 70) { return (ch.ProvenTo<u32>() - 55).ClampTo<u8>(); }
+    if (ch >= 97 && ch <= 102) { return (ch.ProvenTo<u32>() - 87).ClampTo<u8>(); }
+    return 0;
+}
+
+void DecodeStrInto(str raw, Arena dst) {
+    u32 n = StrLen(raw);
+    u32 i = 0;
+    u32 end = n;
+    if (n >= 2 && StrByteAt(raw, 0) == 34 && StrByteAt(raw, SubU32(n, 1)) == 34) {
+        i = 1; end = SubU32(n, 1);
+    }
+    while (i < end) {
+        u8 b = StrByteAt(raw, i);
+        if (b == 92 && AddU32(i, 1) < end) {
+            u8 nx = StrByteAt(raw, AddU32(i, 1));
+            if (nx == 110) { X64PutU8(dst, 10); i = AddU32(i, 2); }
+            else if (nx == 114) { X64PutU8(dst, 13); i = AddU32(i, 2); }
+            else if (nx == 116) { X64PutU8(dst, 9); i = AddU32(i, 2); }
+            else if (nx == 48) { X64PutU8(dst, 0); i = AddU32(i, 2); }
+            else if (nx == 92 || nx == 34 || nx == 39) { X64PutU8(dst, nx); i = AddU32(i, 2); }
+            else if (nx == 120 && AddU32(i, 3) < end) {
+                u8 hv = ((HexVal(StrByteAt(raw, AddU32(i, 2))).ProvenTo<u32>() << 4) | HexVal(StrByteAt(raw, AddU32(i, 3))).ProvenTo<u32>()).ClampTo<u8>();
+                X64PutU8(dst, hv); i = AddU32(i, 4);
+            } else { X64PutU8(dst, nx); i = AddU32(i, 2); }
+        } else {
+            X64PutU8(dst, b);
+            i = AddU32(i, 1);
+        }
+    }
+}
+
+bool SuffixEqAt(in Arena rdata, u32 tailOff, in Arena dec) {
+    u32 dLen = dec.UsedBytes;
+    if (AddU32(tailOff, AddU32(dLen, 1)) > rdata.UsedBytes) { return false; }
+    u32 j = 0;
+    while (j < dLen) {
+        if (rdata.ByteAt(AddU32(tailOff, j)) != dec.ByteAt(j)) { return false; }
+        j = AddU32(j, 1);
+    }
+    return rdata.ByteAt(AddU32(tailOff, dLen)) == 0;
+}
+
+u32 BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64, out u32 outSaved) {
+    outSaved = 0;
+    rdata.Reset();
+    if (isWin64) {
+        u32 z = 0;
+        while (z < NatWin64ExtPrefix) { X64PutU8(rdata, 0); z = AddU32(z, 1); }
+    }
+    u32 n = strs.LiveCount;
+    bool doMerge = n <= 2_048;
+    using var dec = Arena.Scratch(16.KB);
+    u32 i = 0;
+    while (i < n) {
+        TextId sym = 0;
+        if (strs.TryGetAt(i, out var rs)) { sym = rs.SymId; }
+        dec.Reset();
+        DecodeStrInto(text.Get(sym), dec);
+        u32 dLen = dec.UsedBytes;
+        u32 off = u32.MaxValue;
+        u8 merged = 0;
+        if (doMerge) {
+            u32 k = 0;
+            while (k < i) {
+                if (strs.TryGetAt(k, out var pr)) {
+                    if (pr.MergedOff != u32.MaxValue && pr.RawLen >= dLen) {
+                        u32 tOff = AddU32(pr.MergedOff, SubU32(pr.RawLen, dLen));
+                        if (SuffixEqAt(rdata, tOff, dec)) {
+                            off = tOff; merged = 1;
+                            outSaved = AddU32(outSaved, AddU32(dLen, 1));
+                            break;
+                        }
+                    }
+                }
+                k = AddU32(k, 1);
+            }
+        }
+        if (off == u32.MaxValue) {
+            off = rdata.UsedBytes;
+            u32 bi = 0;
+            while (bi < dLen) { X64PutU8(rdata, dec.ByteAt(bi)); bi = AddU32(bi, 1); }
+            X64PutU8(rdata, 0);
+        }
+        if (strs.TryGetAt(i, out var w)) {
+            w.RawLen = dLen; w.MergedOff = off; w.IsSuffixMerged = merged;
+        }
+        i = AddU32(i, 1);
+    }
+    X64PadArena(rdata, 16, 0);
+    return rdata.UsedBytes;
+}
+
+void ZeroSymMap(Arena symMap) {
+    symMap.Reset();
+    u32 i = 0;
+    while (i < 32_768) { symMap.PushU64(0); i = AddU32(i, 1); }
+}
+
+pub NatReport NatEmitModuleX64(
+    NatConfig cfg,
+    Text text,
+    in Decls decls,
+    in Members members,
+    in Params params,
+    in Stmts stmts,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in ArgLinks argLinks,
+    in DeffReachable reachable,
+    in C23hConsts srcConsts,
+    Arena code,
+    Arena outBin,
+) {
+    NatReport rep = NatReport {
+        Ok = false, FnCount = 0, ReachFns = 0, CodeBytes = 0,
+        RdataBytes = 0, SuffixSaved = 0, OutBytes = 0, VerifyErrors = 0,
+    };
+    using var enums = NatEnums.Init();
+    using var enumVals = NatEnumVals.Init();
+    using var structs = NatStructs.Init();
+    using var sFields = NatStructFields.Init();
+    using var regs = NatRegions.Init();
+    using var rCols = NatRegionCols.Init();
+    using var consts = NatConsts.Init();
+    using var fns = NatFns.Init();
+    using var fnParams = NatFnParams.Init();
+    using var rels = NatRelocs.Init();
+    using var rdataStrs = X64RdataStrs.Init();
+    using var locals = NatLocals.Init();
+    using var raii = NatRaii.Init();
+    using var patches = NatPatches.Init();
+    using var callArgs = NatCallArgs.Init();
+    using var exprStk = NatExprStk.Init();
+    using var lvalChain = NatLvalChain.Init();
+    using var sStk = NatStmtStk.Init();
+    using var lStk = NatLoopStk.Init();
+    using var emptyRels = X64Relocs.Init();
+    using var emptyLines = X64LineMap.Init();
+    using var rdata = Arena.Scratch(2.MB);
+    using var symMap = Arena.Scratch(256.KB);
+    ZeroSymMap(symMap);
+    code.Reset();
+    outBin.Reset();
+
+    if (!NatLayoutBuild(decls, params, members, srcConsts, reachable, text, enums, enumVals, structs, sFields, regs, rCols, consts, fns, fnParams)) {
+        rep.VerifyErrors = 1;
+        return rep;
+    }
+
+    bool isWin64 = cfg.TargetId == RegTargetWin64;
+    u32 wrAll = 0;
+    NatRtOffs rt = NatRtOffs {
+        Start = 0, Trap = 0, ArgCountFn = 0, ArgAtFn = 0, VmAlloc = 0, VmFree = 0,
+        StrLen = 0, StrByteAt = 0, StrEq = 0, OutStr = 0, OutU64 = 0, AssertFn = 0,
+        FileRead = 0, FileWrite = 0, FileWriteArena = 0,
+        ArenaInit = 0, ArenaFree = 0, ArenaAppendByte = 0, ArenaAppendStr = 0,
+        ArenaAppendU64 = 0, ArenaAsStr = 0, ArenaByteAt = 0, ArenaSetByte = 0,
+        ArenaPushU64 = 0, ArenaGetU64 = 0,
+        TextInit = 0, TextFree = 0, TextIntern = 0, TextInternSlice = 0, TextGet = 0,
+        RegInit = 0, RegFree = 0, RegSpawn = 0, RegSpawnTag = 0, RegTryGet = 0, RegTryGetAt = 0,
+    };
+    if (isWin64) {
+        rt = NatRtEmitWin64Os(code, rels, out wrAll);
+        rt = NatRtEmitCoreCommon(code, rels, rt, wrAll);
+        rt = NatRtEmitWin64FileWrite(code, rels, rt);
+    } else {
+        rt = NatRtEmitLinuxCore(code, rels, out wrAll);
+    }
+    rt = NatRtEmitLinuxData(code, rels, rt, wrAll);
+    rt = NatRtEmitLinuxTr(code, rels, rt);
+
+    u32 mainFnIdx = u32.MaxValue;
+    u32 reachCnt = 0;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        bool isReach = false;
+        TextId fnName = 0;
+        if (fns.TryGetAt(fi, out var fnMeta)) { isReach = fnMeta.Reachable != 0; fnName = fnMeta.Name; }
+        if (isReach) {
+            str fStr = text.Get(fnName);
+            if (StrEq(fStr, "Main") || StrEq(fStr, "main")) { mainFnIdx = fi; }
+            reachCnt = AddU32(reachCnt, 1);
+            u32 errs = NatEmitFnBody(
+                code, rels, rt, fi, cfg.TargetId, text, decls, stmts, arms, exprs, argLinks,
+                enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams,
+                rdataStrs, symMap, locals, raii, patches, callArgs, exprStk, lvalChain, sStk, lStk,
+            );
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, errs);
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (mainFnIdx == u32.MaxValue) {
+        rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+        return rep;
+    }
+    u32 saved = 0;
+    u32 rdataBytes = BuildNatRdata(text, rdataStrs, rdata, isWin64, out saved);
+    u32 rdataAddr = ObjElfRdataVaddr();
+    u32 textAddr = ObjElfTextVaddr(rdataBytes);
+    u32 bssAddr = ObjElfBssVaddr(rdataBytes, code.UsedBytes);
+    if (isWin64) {
+        rdataAddr = ObjPeRdataRva();
+        textAddr = ObjPeTextRva(rdataBytes);
+        bssAddr = ObjPeBssRva(rdataBytes, code.UsedBytes);
+    }
+    u32 ri = 0;
+    while (ri < rels.LiveCount) {
+        if (rels.TryGetAt(ri, out var r)) {
+            u32 tgt = 0;
+            bool okRel = true;
+            if (r.Kind == NatRelocRt) {
+                tgt = textAddr +% r.Target;
+            } else if (r.Kind == NatRelocFn) {
+                u32 fT = r.Target; if (fT == u32.MaxValue) { fT = mainFnIdx; }
+                if (fns.TryGetAt(fT, out var fEnt)) { tgt = textAddr +% fEnt.CodeOff; } else { okRel = false; }
+            } else if (r.Kind == NatRelocRdata) {
+                if (rdataStrs.TryGetAt(r.Target, out var sEnt)) { tgt = rdataAddr +% sEnt.MergedOff; } else { okRel = false; }
+            } else if (r.Kind == NatRelocBss) {
+                tgt = bssAddr +% r.Target;
+            } else if (r.Kind == NatRelocIat) {
+                tgt = rdataAddr +% (r.Target *% 8);
+            } else {
+                okRel = false;
+            }
+            if (okRel) {
+                u32 nextIp = textAddr +% r.PatchOff +% 4;
+                NrtPatchU32(code, r.PatchOff, tgt -% nextIp);
+            } else {
+                rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+            }
+        }
+        ri = AddU32(ri, 1);
+    }
+    X64Config xCfg = X64Config {
+        TargetId = cfg.TargetId, OutKind = cfg.OutKind, IsaLevel = X64IsaSse2,
+        ErrorAbi = 0, TrapStubMode = 0, EmitDebugLines = cfg.DebugLines,
+        Hermetic = 1, OptMode = cfg.OptSize, IsLibraryMode = 0, SingleThreadDet = 1,
+    };
+    bool okBin = false;
+    if (isWin64) {
+        okBin = ObjPeBuildExecutableEx(xCfg, emptyRels, rdataStrs, emptyLines, NatBssBytes, 1, rdata, code, outBin);
+    } else {
+        okBin = ObjElfBuildExecutableEx(xCfg, emptyRels, rdataStrs, emptyLines, rdata, NatBssBytes, code, outBin);
+    }
+    rep.Ok = okBin && rep.VerifyErrors == 0;
+    rep.FnCount = fns.LiveCount;
+    rep.ReachFns = reachCnt;
+    rep.CodeBytes = code.UsedBytes;
+    rep.RdataBytes = rdataBytes;
+    rep.SuffixSaved = saved;
+    rep.OutBytes = outBin.UsedBytes;
+    return rep;
+}
+
+claim "P5.8 nat_x64_mod policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
