@@ -35,6 +35,8 @@ using Dekker1.OptPgo;
 using Dekker1.OptUtil;
 using Dekker1.Parser;
 using Dekker1.RegAlloc;
+using Dekker1.RtAbi;
+using Dekker1.RtIr;
 using Dekker1.Smt;
 using Dekker1.SmtCore;
 using Dekker1.Token;
@@ -2399,6 +2401,43 @@ void PrintCliUsage() {
     PrintStr("  dekker1 doc <file.dk|file.bck|dekker.toml|pkg_dir> [--format=html|md] [-o <out_dir_or_file>]");
 }
 
+// Frame-isolated Stage 1 Zero-C native runtime & CF=1 error-ABI stage (P5.4)
+RtReport AppRunRuntimeStage(
+    RtConfig rtCfg,
+    in Decls decls,
+    in TypeNodes typeNodes,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirCols lCols,
+    in RegAbiSigs abiSigs,
+    Text text,
+) {
+    using var rtSyms = RtSymbols.Init();
+    using var rtIat = RtIatEntries.Init();
+    using var rtStubs = RtTrapStubs.Init();
+    using var rtFnAbi = RtFnErrorAbi.Init();
+    using var rtSites = RtSiteLowering.Init();
+    using var rtCode = Arena.Scratch(64.KB);
+    return RtPlanAndVerifyModule(
+        rtCfg,
+        decls,
+        typeNodes,
+        lFns,
+        lBlocks,
+        lInsts,
+        lCols,
+        abiSigs,
+        rtSyms,
+        rtIat,
+        rtStubs,
+        rtFnAbi,
+        rtSites,
+        rtCode,
+        text,
+    );
+}
+
 // Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
 [Capability(Fs)]
 i32 AppRunOptRegPerfStage(
@@ -2406,6 +2445,7 @@ i32 AppRunOptRegPerfStage(
     str pgoPath,
     in Decls decls,
     in Attrs attrs,
+    in TypeNodes typeNodes,
     LirFns lFns,
     LirBlocks lBlocks,
     LirInsts lInsts,
@@ -2424,12 +2464,17 @@ i32 AppRunOptRegPerfStage(
     Diagnostics diags,
 ) {
     u8 optMode = ((inspectFlags >> 8) & 3).ClampTo<u8>();
-    u8 targetAbi = ((inspectFlags >> 10) & 3).ClampTo<u8>();
+    u8 rtTargetId = ((inspectFlags >> 10) & 3).ClampTo<u8>();
+    u8 targetAbi = RtRegAbiForTarget(rtTargetId);
     u32 isLib = (inspectFlags >> 12) & 1;
     u32 proveEl = (inspectFlags >> 13) & 1;
+    u8 errAbi = ((inspectFlags >> 14) & 1).ClampTo<u8>();
+    u32 singleThr = (inspectFlags >> 15) & 1;
+    u8 trapStubMode = ((inspectFlags >> 16) & 3).ClampTo<u8>();
     bool wantOpt = (inspectFlags & 16) != 0;
     bool wantReg = (inspectFlags & 32) != 0;
     bool wantPerf = (inspectFlags & 64) != 0;
+    bool wantRt = (inspectFlags & 128) != 0;
     bool wantJson = (inspectFlags & 8) != 0;
 
     using var pgoCounts = OptPgoCounts.Init();
@@ -2517,7 +2562,7 @@ i32 AppRunOptRegPerfStage(
         FirstErrFn = u32.MaxValue,
         FirstErrVReg = u32.MaxValue,
     };
-    if (wantReg || wantPerf) {
+    if (wantReg || wantPerf || wantRt) {
         RegAllocConfig rCfg = RegDefaultConfig(targetAbi, isLib);
         rRep = RegAllocModule(
             rCfg,
@@ -2559,6 +2604,54 @@ i32 AppRunOptRegPerfStage(
         perfFns,
     );
 
+    RtReport rtRep = RtReport {
+        Ok = true,
+        TargetId = rtTargetId,
+        ErrorAbi = errAbi,
+        ReachableMask = 0,
+        LiveRtSyms = 0,
+        StrippedRtSyms = 0,
+        IatCount = 0,
+        TrapSiteCount = 0,
+        TrapStubCount = 0,
+        MaxTrapStubBytes = 0,
+        FallibleFns = 0,
+        CarryFlagFns = 0,
+        StructErrFns = 0,
+        BoundaryAdapters = 0,
+        TotalRtCodeBytes = 0,
+        BreadcrumbCodeBytes = 0,
+        UnwindTableBytes = 0,
+        VerifyErrors = 0,
+        FirstErrKind = 0,
+        FirstErrFn = u32.MaxValue,
+        FirstErrInst = u32.MaxValue,
+    };
+    if (wantRt) {
+        u32 optSz = 0;
+        if (optMode == OptModeSize) {
+            optSz = 1;
+        }
+        RtConfig rtCfg = RtDefaultConfig(rtTargetId, errAbi, trapStubMode, singleThr, isLib, optSz);
+        rtRep = AppRunRuntimeStage(
+            rtCfg,
+            decls,
+            typeNodes,
+            lFns,
+            lBlocks,
+            lInsts,
+            lCols,
+            abiSigs,
+            text,
+        );
+
+        if (!rtRep.Ok || rtRep.VerifyErrors > 0) {
+            PrintStr("[ERROR] Native runtime ABI verification failed (fail-closed)");
+            PrintU64("FirstErrKind", rtRep.FirstErrKind);
+            return 1;
+        }
+    }
+
     if (wantJson) {
         using var jOut = Arena.Scratch(256.KB);
         bool jOk = AppSafeAppendStr(jOut, "{\"opt\":") && OptFormatSummaryJson(oRep, jOut);
@@ -2567,6 +2660,9 @@ i32 AppRunOptRegPerfStage(
         }
         if (wantPerf) {
             jOk = jOk && AppSafeAppendStr(jOut, ",\"perf\":") && OptPerfFormatJson(pSum, perfFns, text, jOut);
+        }
+        if (wantRt) {
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"runtime\":") && RtFormatSummaryJson(rtRep, jOut);
         }
         jOk = jOk && AppSafeAppendStr(jOut, "}");
         if (!jOk || AppBufTruncated(jOut)) {
@@ -2605,6 +2701,17 @@ i32 AppRunOptRegPerfStage(
         }
         PrintStr(tOut.AsStr());
     }
+    if (wantRt) {
+        PrintU64("Runtime live syms", rtRep.LiveRtSyms);
+        PrintU64("Runtime stripped syms", rtRep.StrippedRtSyms);
+        PrintU64("Runtime IAT entries", rtRep.IatCount);
+        PrintU64("Runtime trap stubs", rtRep.TrapStubCount);
+        PrintU64("Runtime carry-flag fns", rtRep.CarryFlagFns);
+        PrintU64("Runtime struct-err fns", rtRep.StructErrFns);
+        PrintU64("Runtime code bytes", rtRep.TotalRtCodeBytes);
+        PrintU64("Runtime breadcrumb bytes", rtRep.BreadcrumbCodeBytes);
+        PrintU64("Runtime unwind bytes", rtRep.UnwindTableBytes);
+    }
     PrintStr("[PASS] dekker1 opt/regalloc/perf verified cleanly!");
     return 0;
 }
@@ -2618,6 +2725,7 @@ i32 AppRunLirStage(
     in Params params,
     in Members members,
     in Attrs attrs,
+    in TypeNodes typeNodes,
     in BcastNodes nodes,
     in BcastFns bFns,
     in BcastRegions bRegions,
@@ -2714,12 +2822,13 @@ i32 AppRunLirStage(
         return 1;
     }
 
-    if (emitKind == 4 && (inspectFlags & (16 | 32 | 64)) != 0) {
+    if (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128)) != 0) {
         return AppRunOptRegPerfStage(
             labelPath,
             outPath,
             decls,
             attrs,
+            typeNodes,
             lFns,
             lBlocks,
             lInsts,
@@ -3059,6 +3168,7 @@ i32 AppRunBcastLirEmit(
         params,
         members,
         attrs,
+        typeNodes,
         nodes,
         bFns,
         bRegions,
@@ -6523,6 +6633,9 @@ i32 Main() {
         u32 insProveElide = 0;
         u32 optMode = 0;
         u32 targetAbi = 1;
+        u32 errAbi = 0;
+        u32 singleThr = 0;
+        u32 trapStubMode = 0;
         using var pgoPathBuf = Arena.Scratch(4.KB);
         u32 ii = 2;
         if (ii < argc && StrEq(CliArgAt(ii), "perf")) {
@@ -6544,6 +6657,20 @@ i32 Main() {
                 insFlags = insFlags | 32;
             } else if (StrEq(ia, "--perf")) {
                 insFlags = insFlags | 64 | 32;
+            } else if (StrEq(ia, "--runtime")) {
+                insFlags = insFlags | 128;
+            } else if (StrEq(ia, "--error-abi=struct")) {
+                errAbi = 0;
+            } else if (StrEq(ia, "--error-abi=carry-flag")) {
+                errAbi = 1;
+            } else if (StrEq(ia, "--single-thread-deterministic")) {
+                singleThr = 1;
+            } else if (StrEq(ia, "--trap-stubs=breadcrumb")) {
+                trapStubMode = 0;
+            } else if (StrEq(ia, "--trap-stubs=shared")) {
+                trapStubMode = 1;
+            } else if (StrEq(ia, "--trap-stubs=bare")) {
+                trapStubMode = 2;
             } else if (StrEq(ia, "--opt=none")) {
                 insFlags = insFlags | 16;
                 optMode = 0;
@@ -6556,12 +6683,14 @@ i32 Main() {
             } else if (StrEq(ia, "--opt=lowpower")) {
                 insFlags = insFlags | 16;
                 optMode = 3;
-            } else if (StrEq(ia, "--target=win64")) {
+            } else if (StrEq(ia, "--target=win64") || StrEq(ia, "--target=win-x64")) {
                 targetAbi = 0;
-            } else if (StrEq(ia, "--target=sysv")) {
+            } else if (StrEq(ia, "--target=sysv") || StrEq(ia, "--target=linux-x64")) {
                 targetAbi = 1;
-            } else if (StrEq(ia, "--target=aapcs64")) {
+            } else if (StrEq(ia, "--target=aapcs64") || StrEq(ia, "--target=linux-arm64")) {
                 targetAbi = 2;
+            } else if (StrEq(ia, "--target=macos-arm64")) {
+                targetAbi = 3;
             } else if (AppExtractFlagValue(ia, "--pgo=", pgoPathBuf)) {
                 insFlags = insFlags | 16;
             } else if (StrEq(ia, "--prove-elide") || StrEq(ia, "--release")) {
@@ -6583,10 +6712,10 @@ i32 Main() {
             PrintStr("error: `dekker1 inspect` requires a `<file.dk|file.bck|dekker.toml>` target");
             return 2;
         }
-        if ((insFlags & (7 | 16 | 32 | 64)) == 0) {
+        if ((insFlags & (7 | 16 | 32 | 64 | 128)) == 0) {
             insFlags = insFlags | 7;
         }
-        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13);
+        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13) | (errAbi << 14) | (singleThr << 15) | (trapStubMode << 16);
         return RunCliModeEx(
             "inspect",
             insPath,
