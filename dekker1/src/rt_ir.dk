@@ -1,0 +1,398 @@
+//! Stage 1 Zero-C Native Runtime & CF=1 Error-ABI Schema (P5.4 / R050 / B1 / B2 / B5 / B7 / S5).
+//!
+//! Defines target/error-ABI/trap/reachability constants, 64B S5 crash breadcrumb layout,
+//! DkRegion/Arena/Text/ParPool native ABI byte offsets, 5 [Static] SoA runtime regions,
+//! and config/report structs shared across rt_linux_x64.dk, rt_win64.dk, rt_arm64.dk,
+//! rt_abi.dk, and main.dk with zero dynamic heap growth.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RtIr;
+
+using Dekker1.OptIr;
+using Dekker1.Token;
+
+// Native runtime targets (0..2 align with OptIr RegTargetWin64/SysV/Aapcs64)
+pub const u8 RtTargetWin64 = 0;
+
+pub const u8 RtTargetLinuxX64 = 1;
+
+pub const u8 RtTargetLinuxArm64 = 2;
+
+pub const u8 RtTargetMacosArm64 = 3;
+
+// Selectable table-free error ABIs (--error-abi=struct|carry-flag, B2 / Binchkn U4)
+pub const u8 RtErrAbiStruct = 0;
+
+pub const u8 RtErrAbiCarryFlag = 1;
+
+// B7 compact cold trap stub modes (--trap-stubs=breadcrumb|shared|bare)
+pub const u8 RtStubBreadcrumb = 0;
+
+pub const u8 RtStubShared = 1;
+
+pub const u8 RtStubBare = 2;
+
+// 16 canonical deterministic trap codes (0..15):
+// 0=None, 1=Overflow, 2=DivZero, 3=ShiftOob, 4=Bounds, 5=NullHandle, 6=StaleEpoch,
+// 7=RegionFull, 8=ArenaOom, 9=TextOom, 10=AssertFail, 11=DynBrand, 12=StackLimit,
+// 13=ParTrap, 14=VmFault, 15=Unreachable
+pub const u8 RtTrapNone = 0;
+
+pub const u8 RtTrapOverflow = 1;
+
+pub const u8 RtTrapDivZero = 2;
+
+pub const u8 RtTrapShiftOob = 3;
+
+pub const u8 RtTrapBounds = 4;
+
+pub const u8 RtTrapNullHandle = 5;
+
+pub const u8 RtTrapStaleEpoch = 6;
+
+pub const u8 RtTrapAssertFail = 10;
+
+pub const u8 RtTrapDynBrand = 11;
+
+pub const u8 RtTrapStackLimit = 12;
+
+pub const u8 RtTrapVmFault = 14;
+
+// Demand-pruned runtime class bitmasks (B1 / B3 / B5)
+pub const u8 RtMaskCore = 1;
+
+pub const u8 RtMaskTrap = 2;
+
+pub const u8 RtMaskIo = 4;
+
+pub const u8 RtMaskRegion = 8;
+
+pub const u8 RtMaskArenaText = 16;
+
+pub const u8 RtMaskFs = 32;
+
+pub const u8 RtMaskPar = 64;
+
+// 32 canonical zero-C runtime primitive symbol IDs (0..31):
+// Core(0..1): Start, Exit; Trap(2..3): Breadcrumb, Lookup; IO(4..8): Write*, CliArg*;
+// Region(9..18): Vm*, Region*; ArenaText(19..25): Arena*, Text*; Fs(26..27); Par(28..31)
+pub const u8 RtSymStart = 0;
+
+pub const u8 RtSymExit = 1;
+
+pub const u8 RtSymTrapBreadcrumb = 2;
+
+pub const u8 RtSymTrapLookup = 3;
+
+pub const u8 RtSymWriteBytes = 4;
+
+pub const u8 RtSymWriteU64 = 5;
+
+pub const u8 RtSymWriteI64 = 6;
+
+pub const u8 RtSymCliArgc = 7;
+
+pub const u8 RtSymCliArgv = 8;
+
+pub const u8 RtSymVmReserve = 9;
+
+pub const u8 RtSymVmCommit = 10;
+
+pub const u8 RtSymVmProtect = 11;
+
+pub const u8 RtSymVmRelease = 12;
+
+pub const u8 RtSymRegionInit = 13;
+
+pub const u8 RtSymRegionSpawn = 15;
+
+pub const u8 RtSymRegionTryGet = 16;
+
+pub const u8 RtSymArenaInit = 19;
+
+pub const u8 RtSymTextInit = 22;
+
+pub const u8 RtSymFsRead = 26;
+
+pub const u8 RtSymFsWrite = 27;
+
+pub const u8 RtSymParInit = 28;
+
+pub const u8 RtSymParDispatch = 29;
+
+// Site lowering kinds & action kinds (consumed by P5.5/P5.6 emitters)
+pub const u8 RtSiteTrap = 0;
+
+pub const u8 RtSiteRet = 1;
+
+pub const u8 RtSiteCall = 2;
+
+pub const u8 RtActTrapCall = 1;
+
+pub const u8 RtActTrapJump = 2;
+
+pub const u8 RtActTrapBare = 3;
+
+pub const u8 RtActRetStructOk = 4;
+
+pub const u8 RtActRetStructErr = 5;
+
+pub const u8 RtActRetCarryOk = 6;
+
+pub const u8 RtActRetCarryErr = 7;
+
+pub const u8 RtActCallRtSym = 8;
+
+pub const u8 RtActCallCheckStruct = 9;
+
+pub const u8 RtActCallCheckCarry = 10;
+
+pub const u8 RtActCallBoundaryAdapt = 11;
+
+// S5 64-byte structured crash breadcrumb & native ABI layout constants
+pub const u32 RtBreadcrumbMagic = 826_428_228;
+
+pub const u32 RtBreadcrumbSize = 64;
+
+pub const u32 RtBreadcrumbMaxHandlerBytes = 1_024;
+
+pub const u32 RtBreadcrumbLineLen = 82;
+
+pub const u32 RtSlotBits = 22;
+
+pub const u32 RtEpochBits = 10;
+
+pub const u32 RtMaxSlots = 4_194_304;
+
+pub const u32 RtSlotMask = 4_194_303;
+
+pub const u32 RtEpochMask = 1_023;
+
+pub const u32 RtIdNone = 0;
+
+pub const u32 RtMinGuardGap = 65_536;
+
+pub const u32 RtColAlign = 64;
+
+pub const u32 RtMaxColumns = 64;
+
+pub const u32 RtRegionHdrBytes = 128;
+
+pub const u32 RtColDescBytes = 32;
+
+pub const u32 RtArenaSize = 32;
+
+pub const u32 RtTextSize = 80;
+
+pub const u32 RtParMaxWorkers = 64;
+
+pub const u32 RtParDequeCap = 256;
+
+pub const u32 RtParWorkerSlotStride = 64;
+
+pub const u32 RtParDequeStride = 1_152;
+
+// Runtime verifier error codes (RT1..RT6)
+pub const u32 RtErrOk = 0;
+
+pub const u32 RtErrIatPolicy = 1;
+
+pub const u32 RtErrErrorAbi = 2;
+
+pub const u32 RtErrCarryDiscipline = 3;
+
+pub const u32 RtErrByteBudget = 4;
+
+pub const u32 RtErrAbiLayout = 5;
+
+pub const u32 RtErrResolution = 6;
+
+pub struct RtConfig {
+    u8 TargetId;
+    u8 ErrorAbi;
+    u8 TrapStubMode;
+    u8 SingleThreadDet;
+    u8 IsLibraryMode;
+    u8 OptSize;
+}
+
+pub struct RtReport {
+    bool Ok;
+    u8 TargetId;
+    u8 ErrorAbi;
+    u32 ReachableMask;
+    u32 LiveRtSyms;
+    u32 StrippedRtSyms;
+    u32 IatCount;
+    u32 TrapSiteCount;
+    u32 TrapStubCount;
+    u32 MaxTrapStubBytes;
+    u32 FallibleFns;
+    u32 CarryFlagFns;
+    u32 StructErrFns;
+    u32 BoundaryAdapters;
+    u32 TotalRtCodeBytes;
+    u32 BreadcrumbCodeBytes;
+    u32 UnwindTableBytes;
+    u32 VerifyErrors;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u32 FirstErrInst;
+}
+
+[Static]
+pub region RtSymbols[64] {
+    u8 SymId;
+    u8 ClassBit;
+    u8 TargetId;
+    u8 Reachable;
+    u8 AbiKind;
+    u8 ArgCount;
+    u32 CodeOff;
+    u32 CodeBytes;
+    u32 SyscallNr;
+    u32 IatSlot;
+    u64 ClobberGprMask;
+    TextId Name;
+}
+
+[Static]
+pub region RtIatEntries[32] {
+    u8 TargetId;
+    u8 Needed;
+    u8 SymId;
+    u16 Hint;
+    u32 IatRva;
+    u32 NameRva;
+    TextId DllName;
+    TextId ImportName;
+}
+
+[Static]
+pub region RtTrapStubs[4_096] {
+    u8 TrapCode;
+    u8 TargetId;
+    u8 StubKind;
+    u32 Line;
+    u32 FnId;
+    u32 InstId;
+    u32 StubCodeOff;
+    u32 StubBytes;
+    u32 SiteCount;
+}
+
+[Static]
+pub region RtFnErrorAbi[8_192] {
+    u32 FnId;
+    u8 IsFallible;
+    u8 ErrorAbi;
+    u8 IsCAbiBoundary;
+    u8 NeedsAdapter;
+    u8 OkReg;
+    u8 ErrReg;
+    u8 TagReg;
+    u8 UsesCarryFlag;
+    u8 UsesHiddenSret;
+    u32 RetSiteCount;
+    u32 ErrRetCount;
+    u32 CallSiteCount;
+    u32 TrapSiteCount;
+}
+
+[Static]
+pub region RtSiteLowering[65_536] {
+    u32 FnId;
+    u32 BlockId;
+    u32 InstId;
+    u8 SiteKind;
+    u8 ActionKind;
+    u8 TrapCode;
+    u32 TargetStubId;
+    u32 TargetRtSym;
+    u32 Line;
+    u8 EmitBytesEst;
+}
+
+pub u8 RtRegAbiForTarget(u8 targetId) {
+    if (targetId == RtTargetWin64) {
+        return 0;
+    }
+    if (targetId == RtTargetLinuxX64) {
+        return 1;
+    }
+    return 2;
+}
+
+pub RtConfig RtDefaultConfig(
+    u8 targetId,
+    u8 errorAbi,
+    u8 trapStubMode,
+    u32 singleThreadDet,
+    u32 isLibMode,
+    u32 optSize,
+) {
+    u8 stubMode = trapStubMode;
+    if (optSize != 0 && stubMode == RtStubBreadcrumb) {
+        stubMode = RtStubShared;
+    }
+    return RtConfig {
+        TargetId = targetId,
+        ErrorAbi = errorAbi,
+        TrapStubMode = stubMode,
+        SingleThreadDet = singleThreadDet.ClampTo<u8>(),
+        IsLibraryMode = isLibMode.ClampTo<u8>(),
+        OptSize = optSize.ClampTo<u8>(),
+    };
+}
+
+pub str RtTargetName(u8 targetId) {
+    if (targetId == RtTargetWin64) {
+        return "win-x64";
+    }
+    if (targetId == RtTargetLinuxX64) {
+        return "linux-x64";
+    }
+    if (targetId == RtTargetLinuxArm64) {
+        return "linux-arm64";
+    }
+    return "macos-arm64";
+}
+
+pub str RtErrorAbiName(u8 errorAbi) {
+    if (errorAbi == RtErrAbiCarryFlag) {
+        return "carry-flag";
+    }
+    return "struct";
+}
+
+pub bool RtEmitByte(Arena code, u8 b) {
+    if (code.UsedBytes >= code.CapacityBytes) {
+        return false;
+    }
+    code.AppendByte(b);
+    return true;
+}
+
+pub bool RtEmitU32Le(Arena code, u32 val) {
+    if (code.UsedBytes > code.CapacityBytes) {
+        return false;
+    }
+    if (code.CapacityBytes - code.UsedBytes < 4) {
+        return false;
+    }
+    code.AppendByte((val & 255).ClampTo<u8>());
+    code.AppendByte(((val >> 8) & 255).ClampTo<u8>());
+    code.AppendByte(((val >> 16) & 255).ClampTo<u8>());
+    code.AppendByte(((val >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+claim "P5.4 runtime IR policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
