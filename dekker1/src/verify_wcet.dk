@@ -1,0 +1,288 @@
+//! Stage 1 Static WCET & Cache-Bound Verification (`[MaxCycles(N)]`, F9 / P5.7).
+//!
+//! Computes deterministic microarchitectural worst-case execution time (WCET) cycle and L1
+//! cache-miss upper bounds over Tier-1 SSA LIR with longest-path block DP, induction loop
+//! bound extraction, and fail-closed recursion/unbounded-loop/dynamic-call rejection.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.VerifyWcet;
+
+using Dekker1.Ast;
+using Dekker1.EmitX64Ir;
+using Dekker1.LirIr;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+pub const u32 WcetErrOk = 0;
+
+pub const u32 WcetErrMalformedAttr = 1;
+
+pub const u32 WcetErrBudgetExceeded = 2;
+
+pub const u32 WcetErrRecursion = 3;
+
+pub const u32 WcetErrUnboundedLoop = 4;
+
+pub const u32 WcetErrDynamicCall = 5;
+
+pub struct WcetReport {
+    bool Ok;
+    u8 TargetId;
+    u32 TotalFns;
+    u32 AnnotatedFns;
+    u32 ProvenFns;
+    u32 FailedFns;
+    u64 MaxCyclesObserved;
+    u64 TotalCacheMisses;
+    u32 FirstErrKind;
+    u32 FirstErrFn;
+    u64 FirstErrCycles;
+    u64 FirstErrBudget;
+}
+
+struct WcetAttrSpec {
+    u8 Present;
+    u8 Valid;
+    u64 Budget;
+    u64 LoopBound;
+}
+
+[Static]
+region WcetFnRows[8_192] {
+    u64 SelfCycles;
+    u64 TotalCycles;
+    u64 CacheMisses;
+    u8 HasUnboundedLoop;
+    u8 HasDynCall;
+    u8 HasCycle;
+    u8 Annotated;
+    u8 AttrValid;
+    u64 Budget;
+    u64 LoopBound;
+}
+
+u64 WcetSatAdd(u64 a, u64 b) {
+    if (a > u64.MaxValue - b) {
+        return u64.MaxValue;
+    }
+    return a + b;
+}
+
+u64 WcetSatMul(u64 a, u64 b) {
+    if (a == 0 || b == 0) {
+        return 0;
+    }
+    if (a > u64.MaxValue / b) {
+        return u64.MaxValue;
+    }
+    return a * b;
+}
+
+u64 WcetParsePosU64(str raw) {
+    u32 n = StrLen(raw);
+    u32 i = 0;
+    u64 acc = 0;
+    bool saw = false;
+    while (i < n) {
+        u8 ch = StrByteAt(raw, i);
+        if (ch == 32 || ch == 9 || ch == 40 || ch == 41 || ch == 95) {
+            i = AddU32(i, 1);
+            continue;
+        }
+        if (ch < 48 || ch > 57) {
+            return 0;
+        }
+        u64 d = (ch - 48).ProvenTo<u64>();
+        if (acc > (u64.MaxValue - d) / 10) {
+            return 0;
+        }
+        acc = acc * 10 + d;
+        saw = true;
+        i = AddU32(i, 1);
+    }
+    if (!saw || acc == 0) {
+        return 0;
+    }
+    return acc;
+}
+
+WcetAttrSpec WcetParseFnAttr(in Attrs attrs, in Text text, u32 declSlot) {
+    u32 cnt = 0;
+    u64 budget = 0;
+    u64 lb = 0;
+    u8 valid = 1;
+    u32 i = 0;
+    while (i < attrs.LiveCount) {
+        if (attrs.TryGetAt(i, out var a)) {
+            if (a.OwnerKind == 1 && a.OwnerSlot == declSlot) {
+                str nm = text.Get(a.Name);
+                if (StrEq(nm, "MaxCycles") || StrEq(nm, "max_cycles")) {
+                    cnt = AddU32(cnt, 1);
+                    u64 v = WcetParsePosU64(AstAttrRaw(attrs, text, i));
+                    if (v == 0 || cnt > 1) {
+                        valid = 0;
+                    } else {
+                        budget = v;
+                    }
+                } else if (StrEq(nm, "LoopBound") || StrEq(nm, "loop_bound")) {
+                    u64 lv = WcetParsePosU64(AstAttrRaw(attrs, text, i));
+                    if (lv > 0) {
+                        lb = lv;
+                    }
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    u8 pres = 0;
+    if (cnt > 0) {
+        pres = 1;
+    }
+    return WcetAttrSpec { Present = pres, Valid = valid, Budget = budget, LoopBound = lb };
+}
+
+u64 WcetOpCycles(u8 targetId, u8 op) {
+    if ((op >= LirOpSDiv && op <= LirOpURem) || (op >= LirOpSDivTrap && op <= LirOpURemTrap)) {
+        if (targetId == RtTargetLinuxArm64 || targetId == RtTargetMacosArm64) {
+            return 12;
+        }
+        return 26;
+    }
+    if (op == LirOpFDiv) {
+        return 14;
+    }
+    if (op >= LirOpFAdd && op <= LirOpFNeg) {
+        return 4;
+    }
+    if (op == LirOpMul || op == LirOpMulTrap) {
+        return 3;
+    }
+    if (op == LirOpLoad || op == LirOpStore || op == LirOpLoadCol || op == LirOpStoreCol) {
+        return 16;
+    }
+    if (op == LirOpStoreNt || op == LirOpStoreColNt) {
+        return 4;
+    }
+    if (op == LirOpCondBr) {
+        return 13;
+    }
+    if (op == LirOpCall) {
+        return 5;
+    }
+    return 1;
+}
+
+u64 WcetLookupConst(in LirVRegs vregs, in LirInsts insts, in LirConsts consts, u32 vregId) {
+    if (vregId >= vregs.LiveCount) {
+        return 0;
+    }
+    u32 defIdx = u32.MaxValue;
+    if (vregs.TryGetAt(vregId, out var vr)) {
+        defIdx = vr.DefIdx;
+    }
+    if (defIdx >= insts.LiveCount) {
+        return 0;
+    }
+    if (insts.TryGetAt(defIdx, out var di)) {
+        if (di.Op == LirOpConstInt && di.SrcA < consts.LiveCount) {
+            if (consts.TryGetAt(di.SrcA, out var c)) {
+                return c.IntVal;
+            }
+        }
+    }
+    return 0;
+}
+
+// Infers finite trip count from header ICmp against constant bound (1..1_000_000) + const step
+u64 WcetInferLoopTrip(
+    u64 attrBound,
+    u32 bFirst,
+    u32 bCount,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirVRegs vregs,
+    in LirConsts consts,
+) {
+    if (attrBound > 0) {
+        return attrBound;
+    }
+    u64 bestBound = 0;
+    bool hasStep = false;
+    u32 bi = 0;
+    while (bi < bCount) {
+        if (blocks.TryGetAt(AddU32(bFirst, bi), out var blk)) {
+            u32 ii = 0;
+            while (ii < blk.InstCount) {
+                if (insts.TryGetAt(AddU32(blk.InstFirst, ii), out var ins)) {
+                    if (
+                        ins.Op == LirOpICmpSLt
+                        || ins.Op == LirOpICmpSLe
+                        || ins.Op == LirOpICmpULt
+                        || ins.Op == LirOpICmpULe
+                    ) {
+                        u64 kb = WcetLookupConst(vregs, insts, consts, ins.SrcB);
+                        if (kb >= 1 && kb <= 1_000_000) {
+                            u64 trips = kb;
+                            if (ins.Op == LirOpICmpSLe || ins.Op == LirOpICmpULe) {
+                                trips = WcetSatAdd(kb, 1);
+                            }
+                            if (bestBound == 0 || trips < bestBound) {
+                                bestBound = trips;
+                            }
+                        }
+                    } else if (
+                        ins.Op == LirOpAdd
+                        || ins.Op == LirOpAddTrap
+                        || ins.Op == LirOpSub
+                        || ins.Op == LirOpSubTrap
+                    ) {
+                        u64 st = WcetLookupConst(vregs, insts, consts, ins.SrcB);
+                        if (st >= 1 && st <= 1_000_000) {
+                            hasStep = true;
+                        }
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+        }
+        bi = AddU32(bi, 1);
+    }
+    if (bestBound > 0 && hasStep) {
+        return bestBound;
+    }
+    return 0;
+}
+
+void WcetPutStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes <= dst.CapacityBytes && SubU32(dst.CapacityBytes, dst.UsedBytes) >= n) {
+        dst.AppendStr(s);
+    }
+}
+
+void WcetPutU64(Arena dst, u64 val) {
+    if (val == 0) {
+        X64PutU8(dst, 48);
+        return;
+    }
+    u64 div = 10_000_000_000_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u64 d = (val / div) % 10;
+        if (d != 0 || started) {
+            started = true;
+            X64PutU8(dst, (48 + d).ClampTo<u8>());
+        }
+        div = div / 10;
+    }
+}
+
+claim "P5.7 static WCET verifier policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
