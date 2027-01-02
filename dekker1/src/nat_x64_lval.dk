@@ -1,0 +1,148 @@
+//! Stage 1 Native Tier-1 x86-64 Iterative LValue Address Resolver (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatX64Lval;
+
+using Dekker1.Ast;
+using Dekker1.EmitX64Enc;
+using Dekker1.NatIr;
+using Dekker1.NatLayoutTypes;
+using Dekker1.NatX64Enc;
+using Dekker1.NatX64ExprOps;
+using Dekker1.Token;
+
+[Static]
+pub region NatLvalChain[64] {
+    TextId FieldSym;
+}
+
+// Computes writable address in rdi for Ident / nested Field / cursor.Col (iterative, zero recursion)
+pub NatFnCtx NatEmitLValueAddr(
+    Arena c,
+    NatFnCtx ctxIn,
+    in Text text,
+    in Exprs exprs,
+    in NatStructs structs,
+    in NatStructFields sFields,
+    in NatRegions regs,
+    in NatRegionCols rCols,
+    in NatLocals locals,
+    NatLvalChain chain,
+    u32 targetExpr,
+    out NatValTy outTy,
+) {
+    NatFnCtx ctx = ctxIn;
+    outTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
+    u32 depth = 0;
+    u32 cur = targetExpr;
+    while (cur != u32.MaxValue && depth < 64) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            break;
+        }
+        if (e.Tag == ExprsTag.Field) {
+            while (chain.LiveCount <= depth) {
+                if (chain.Spawn().Slot == u32.MaxValue) { break; }
+            }
+            if (chain.TryGetAt(depth, out var ch)) {
+                ch.FieldSym = e.FieldName;
+            }
+            depth = AddU32(depth, 1);
+            cur = e.BaseExpr;
+        } else {
+            break;
+        }
+    }
+    if (!exprs.TryGetAt(cur, out var root)) {
+        ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+        return ctx;
+    }
+    if (root.Tag != ExprsTag.Ident && root.Tag != ExprsTag.OutVar) {
+        ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+        return ctx;
+    }
+    u32 li = NatLocalFind(locals, ctx.LocalBase, root.Sym);
+    if (li == u32.MaxValue) {
+        ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+        return ctx;
+    }
+    u8 curKind = 0;
+    u32 curIdx = 0;
+    u32 curSz = 8;
+    u8 isCur = 0;
+    u32 regLoc = u32.MaxValue;
+    u32 baseOff = 0;
+    u8 basePtr = 0;
+    if (locals.TryGetAt(li, out var l)) {
+        curKind = l.TyKind; curIdx = l.TyIdx; curSz = l.ByteSize;
+        isCur = l.IsCursor; regLoc = l.RegLocalIdx;
+        baseOff = l.StackOff; basePtr = l.PassPtr;
+    }
+    if (depth == 0) {
+        outTy = NatValTy { Kind = curKind, Idx = curIdx, ByteSize = curSz };
+        if (basePtr != 0) { NatEncLoadRbp(c, 7, baseOff, 8, false); }
+        else { NatEncLeaRbp(c, 7, baseOff); }
+        return ctx;
+    }
+    // Load base address of root (or handle cursor[0])
+    if (isCur == 1 && regLoc != u32.MaxValue && depth > 0) {
+        depth = SubU32(depth, 1);
+        TextId colSym = 0;
+        if (chain.TryGetAt(depth, out var c0)) { colSym = c0.FieldSym; }
+        u32 regPtrOff = 0;
+        if (locals.TryGetAt(regLoc, out var rl)) { regPtrOff = rl.StackOff; }
+        NatEncLoadRbp(c, 0, baseOff, 4, false);
+        NatEncLoadRbp(c, 7, regPtrOff, 8, false);
+        NatEncLoadMemDisp(c, 7, 7, 0, 8, false);
+        if (StrEq(text.Get(colSym), "Tag")) {
+            u32 tagOff = 0;
+            if (regs.TryGetAt(curIdx, out var rg)) { tagOff = rg.TagOff; }
+            EncMovImm32(c, 2, tagOff); EncAddRR(c, 7, 2);
+            EncMovImm32(c, 2, 4); EncImulRR(c, 0, 2); EncAddRR(c, 7, 0);
+            curKind = NatTyU32; curIdx = 0; curSz = 4;
+        } else {
+            u32 ci = NatFindRegCol(regs, rCols, curIdx, colSym);
+            if (ci != u32.MaxValue) {
+                if (rCols.TryGetAt(ci, out var col)) {
+                    EncMovImm32(c, 2, col.ByteOff); EncAddRR(c, 7, 2);
+                    EncMovImm32(c, 2, col.ElemBytes); EncImulRR(c, 0, 2); EncAddRR(c, 7, 0);
+                    curKind = col.TyKind; curIdx = col.TyIdx; curSz = col.ElemBytes;
+                }
+            } else {
+                ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+            }
+        }
+    } else {
+        if (basePtr != 0) { NatEncLoadRbp(c, 7, baseOff, 8, false); }
+        else { NatEncLeaRbp(c, 7, baseOff); }
+    }
+    while (depth > 0) {
+        depth = SubU32(depth, 1);
+        TextId fldSym = 0;
+        if (chain.TryGetAt(depth, out var cf)) { fldSym = cf.FieldSym; }
+        if (curKind != NatTyStruct) {
+            ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+            break;
+        }
+        u32 fi = NatFindStructField(structs, sFields, curIdx, fldSym);
+        if (fi == u32.MaxValue) {
+            ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+            break;
+        }
+        if (sFields.TryGetAt(fi, out var f)) {
+            if (f.ByteOff > 0) { EncMovImm32(c, 2, f.ByteOff); EncAddRR(c, 7, 2); }
+            curKind = f.TyKind; curIdx = f.TyIdx; curSz = f.ByteSize;
+        }
+    }
+    outTy = NatValTy { Kind = curKind, Idx = curIdx, ByteSize = curSz };
+    return ctx;
+}
+
+claim "P5.8 nat_x64_lval policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
