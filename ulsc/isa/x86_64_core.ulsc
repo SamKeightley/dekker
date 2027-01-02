@@ -2,19 +2,24 @@
 // isa/x86_64_core.ulsc — Official ULSC Stratum-0 Silicon Axiom Catalog
 // ULSC: Unified Logic Separation Core | ULSC Locally Separates & Condenses
 // ============================================================================
+// Separation-Logic Convention:
+//   `consume:` lists ONLY live resources genuinely READ by the silicon uop.
+//   `produce:` lists resources WRITTEN/OVERWRITTEN (killing prior dead state).
 
 arch x86_64
 pinned [r14, r15]
 flags  [CF, OF, ZF, SF]
 
+// --- Family 0 & 1: Architectural Zeroing, Spectre Masking & Spatial Loads ---
+
 rule x64.xor_zero32(dst) {
-    consume: reg(dst : bv32) &* flag(CF) &* flag(OF) &* flag(ZF)
+    consume:
     produce: reg(dst : bv32 == 0) &* flag(CF == 0) &* flag(OF == 0) &* flag(ZF == 1) &* taint(dst : Public)
     physics: cyc=1 uops=1 stack=0 ct_safe=true
 }
 
 rule x64.and_mask_pow2(reg_idx, mask_imm) {
-    consume: reg(reg_idx : bv32) &* flag(CF) &* flag(OF)
+    consume: reg(reg_idx : bv32)
     produce: reg(reg_idx : bv32_masked) &* flag(CF == 0) &* flag(OF == 0)
     physics: cyc=1 uops=1 stack=0 ct_safe=true spectre_mask=true
 }
@@ -25,8 +30,10 @@ rule x64.mov_load_sib_masked(dst, base, idx, scale) {
     physics: cyc=4 uops=1 stack=0 ct_safe=true
 }
 
+// --- Family 2: Carry-Flag Guards, Constant-Time Select & Variable-Time Div ---
+
 rule x64.cmp_u64_imm(lhs, imm8) {
-    consume: reg(lhs : bv64) &* flag(CF) &* flag(ZF)
+    consume: reg(lhs : bv64)
     produce: reg(lhs : bv64) &* flag(CF == borrow(lhs, imm8)) &* flag(ZF == eq(lhs, imm8))
     physics: cyc=1 uops=1 stack=0 ct_safe=true
 }
@@ -37,11 +44,51 @@ rule x64.jb_carry_exit(rel8) {
     physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
 }
 
+rule x64.clc_ok() {
+    consume:
+    produce: flag(CF == 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
+rule x64.stc_err() {
+    consume:
+    produce: flag(CF == 1)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
 rule x64.cmovcc_ct(dst, src) {
     consume: reg(dst : bv64) &* reg(src : bv64) &* flag(CF)
     produce: reg(dst : bv64)
     physics: cyc=1 uops=1 stack=0 ct_safe=true
 }
+
+rule x64.idiv_vartime(divisor) {
+    consume: reg(rax : bv64) &* reg(rdx : bv64) &* reg(divisor : bv64) &* taint(rax : Public) &* taint(divisor : Public)
+    produce: reg(rax : bv64) &* reg(rdx : bv64)
+    physics: cyc=18 uops=10 stack=0 ct_safe=false
+}
+
+// --- Family 3: Laminar S0LoopScratch Watermark Mark / Bump / Rewind ---
+
+rule x64.scratch_mark(mark_reg, cur_reg) {
+    consume: reg(cur_reg : ptr)
+    produce: reg(mark_reg : ptr) &* reg(cur_reg : ptr) &* scratch(mark_reg, cur_reg : 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.scratch_bump(mark_reg, cur_reg, bytes) {
+    consume: reg(cur_reg : ptr) &* scratch(mark_reg, cur_reg : 0)
+    produce: reg(cur_reg : ptr) &* scratch(mark_reg, cur_reg : +bytes)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.scratch_rewind(mark_reg, cur_reg) {
+    consume: reg(mark_reg : ptr) &* reg(cur_reg : ptr) &* scratch(mark_reg, cur_reg : +bytes)
+    produce: reg(mark_reg : ptr) &* reg(cur_reg : ptr) &* scratch(mark_reg, cur_reg : 0)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+// --- Family 4: Non-Temporal RFO-Bypassing Streaming Store (U1) ---
 
 rule x64.vmovntps_stream(base, ymm_src) {
     consume: reg(base : ptr) &* reg(ymm_src : bv256) &* taint(base : Public) &* mem(base, WO)
@@ -49,8 +96,92 @@ rule x64.vmovntps_stream(base, ymm_src) {
     physics: cyc=1 uops=1 stack=0 ct_safe=true rfo_stream=true
 }
 
-rule x64.idiv_vartime(divisor) {
-    consume: reg(rax : bv64) &* reg(rdx : bv64) &* reg(divisor : bv64) &* taint(rax : Public) &* taint(divisor : Public)
-    produce: reg(rax : bv64) &* reg(rdx : bv64)
-    physics: cyc=18 uops=10 stack=0 ct_safe=false
+// --- Family 5: Carry-Wire Multi-Precision Exact Arithmetic (Constant-Time) ---
+
+rule x64.add_u64_carry_init(lo_dst, lo_rhs) {
+    consume: reg(lo_dst : bv64) &* reg(lo_rhs : bv64)
+    produce: reg(lo_dst : bv64) &* flag(CF == uadd_carry64(lo_dst, lo_rhs)) &* flag(OF == sadd_ovf64(lo_dst, lo_rhs))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.adc_u64_carry_chain(hi_dst, hi_rhs) {
+    consume: reg(hi_dst : bv64) &* reg(hi_rhs : bv64) &* flag(CF)
+    produce: reg(hi_dst : bv64) &* flag(CF == uadc_carry64(hi_dst, hi_rhs))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+// --- Family 6: Sparse Bitset Iteration & Succinct Rank (BMI1 / POPCNT) ---
+
+rule x64.tzcnt_u64(idx_dst, mask_src) {
+    consume: reg(mask_src : bv64)
+    produce: reg(idx_dst : bv64) &* reg(mask_src : bv64) &* flag(CF == eq_zero(mask_src)) &* flag(ZF == eq_zero(idx_dst))
+    physics: cyc=3 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.blsr_clear_lsb(mask_dst, mask_src) {
+    consume: reg(mask_src : bv64)
+    produce: reg(mask_dst : bv64 == clear_lsb(mask_src)) &* flag(ZF == bitset_empty(mask_dst)) &* flag(CF == eq_zero(mask_src))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.popcnt_u64(cnt_dst, mask_src) {
+    consume: reg(mask_src : bv64)
+    produce: reg(cnt_dst : bv64 == popcount(mask_src)) &* reg(mask_src : bv64) &* flag(CF == 0) &* flag(OF == 0)
+    physics: cyc=3 uops=1 stack=0 ct_safe=true
+}
+
+// --- Family 7: Fused Spatial + Temporal Generational Capability Guard ---
+
+rule x64.cmp_bounds_u32(idx_reg, cap_reg) {
+    consume: reg(idx_reg : bv32) &* reg(cap_reg : bv32)
+    produce: reg(idx_reg : bv32) &* reg(cap_reg : bv32) &* flag(CF == borrow(idx_reg, cap_reg))
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.sbb_or_gen_fuse(scratch_reg, gen_reg, exp_gen_reg) {
+    consume: reg(gen_reg : bv32) &* reg(exp_gen_reg : bv32) &* flag(CF)
+    produce: reg(scratch_reg : bv32) &* flag(ZF == conj_bounds_gen(gen_reg, exp_gen_reg))
+    physics: cyc=2 uops=2 stack=0 ct_safe=true
+}
+
+rule x64.jne_cap_exit(rel8) {
+    consume: flag(ZF) &* taint(ZF : Public)
+    produce: fallthrough_fact(ZF == 1)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true cf_abi=true
+}
+
+// --- Family 8: SIMD Lane-Mask Predicate Collapse (AVX2 -> GP Bitmask) ---
+
+rule x64.vpcmpeqb_ymm(ymm_mask, ymm_lhs, ymm_rhs) {
+    consume: reg(ymm_lhs : bv256) &* reg(ymm_rhs : bv256)
+    produce: reg(ymm_mask : simd_mask) &* reg(ymm_lhs : bv256) &* reg(ymm_rhs : bv256)
+    physics: cyc=1 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.vpmovmskb_u32(gp_dst, ymm_mask) {
+    consume: reg(ymm_mask : simd_mask)
+    produce: reg(gp_dst : bv32 == lane_bitmask(ymm_mask))
+    physics: cyc=2 uops=1 stack=0 ct_safe=true
+}
+
+// --- Family 9: Cache-Line Exclusivity, Perceus Reuse & Release SendIso ---
+
+rule x64.perceus_reuse_iso(slot_ptr, val_reg) {
+    consume: reg(slot_ptr : ptr) &* reg(val_reg : bv64) &* taint(slot_ptr : Public) &* cap(slot_ptr : Iso) &* mem(slot_ptr, RW)
+    produce: reg(slot_ptr : ptr) &* cap(slot_ptr : Iso) &* mem(slot_ptr, RW)
+    physics: cyc=2 uops=1 stack=0 ct_safe=true
+}
+
+rule x64.mov_release_send_iso(chan_ptr, payload_ptr) {
+    consume: reg(chan_ptr : ptr) &* reg(payload_ptr : ptr) &* taint(chan_ptr : Public) &* cap(payload_ptr : Iso) &* mem(chan_ptr, RelW)
+    produce: reg(chan_ptr : ptr) &* mem(chan_ptr, RelW)
+    physics: cyc=2 uops=1 stack=0 ct_safe=true
+}
+
+// --- Family 10: Deterministic Menhir Preemptive Cycle-Fuel Lease (R15) ---
+
+rule x64.sub_r15_fuel_lease(quantum) {
+    consume: reg(r15 : fuel)
+    produce: reg(r15 : fuel) &* fuel_lease(quantum)
+    physics: cyc=2 uops=2 stack=0 ct_safe=true fuel_gate=true
 }
