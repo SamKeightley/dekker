@@ -1,0 +1,135 @@
+//! Stage 1 Pure Native Tier-1 Incremental Build Cache Codec (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatCache;
+
+using Dekker1.Dmeta;
+
+pub const u32 NatCacheHdrBytes = 108;
+
+void CachePutMagic(Arena dst) {
+    dst.AppendByte(68); dst.AppendByte(75); dst.AppendByte(78); dst.AppendByte(65);
+    dst.AppendByte(84); dst.AppendByte(48); dst.AppendByte(49); dst.AppendByte(0);
+}
+
+bool CacheMagicOk(in Arena buf) {
+    if (buf.UsedBytes < NatCacheHdrBytes) { return false; }
+    if (buf.ByteAt(0) != 68 || buf.ByteAt(1) != 75 || buf.ByteAt(2) != 78 || buf.ByteAt(3) != 65) { return false; }
+    return buf.ByteAt(4) == 84 && buf.ByteAt(5) == 48 && buf.ByteAt(6) == 49 && buf.ByteAt(7) == 0;
+}
+
+void CachePutU32Le(Arena dst, u32 v) {
+    dst.AppendByte((v & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 24) & 255).ClampTo<u8>());
+}
+
+u32 CacheReadU32Le(in Arena buf, u32 off) {
+    u32 b0 = buf.ByteAt(off).ProvenTo<u32>();
+    u32 b1 = buf.ByteAt(AddU32(off, 1)).ProvenTo<u32>() << 8;
+    u32 b2 = buf.ByteAt(AddU32(off, 2)).ProvenTo<u32>() << 16;
+    u32 b3 = buf.ByteAt(AddU32(off, 3)).ProvenTo<u32>() << 24;
+    return b0 | b1 | b2 | b3;
+}
+
+pub bool NatCacheExtractDirArg(str arg, Arena outBuf) {
+    outBuf.Reset();
+    u32 n = StrLen(arg);
+    if (n <= 12) { return false; }
+    if (StrByteAt(arg, 0) != 45 || StrByteAt(arg, 1) != 45 || StrByteAt(arg, 2) != 99 || StrByteAt(arg, 3) != 97) { return false; }
+    if (StrByteAt(arg, 4) != 99 || StrByteAt(arg, 5) != 104 || StrByteAt(arg, 6) != 101 || StrByteAt(arg, 7) != 45) { return false; }
+    if (StrByteAt(arg, 8) != 100 || StrByteAt(arg, 9) != 105 || StrByteAt(arg, 10) != 114 || StrByteAt(arg, 11) != 61) { return false; }
+    u32 i = 12;
+    u32 cap = outBuf.CapacityBytes;
+    while (i < n && AddU32(outBuf.UsedBytes, 1) < cap) {
+        outBuf.AppendByte(StrByteAt(arg, i));
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+pub void NatCacheFormatKeyHex(in Arena modHashes, u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, Arena outHex) {
+    using var hashIn = Arena.Scratch(32.KB);
+    using var dig32 = Arena.Scratch(1.KB);
+    CachePutMagic(hashIn);
+    hashIn.AppendByte(targetId); hashIn.AppendByte(outKind);
+    hashIn.AppendByte(optSize); hashIn.AppendByte(dbgLines);
+    u32 n = modHashes.UsedBytes;
+    u32 cap = hashIn.CapacityBytes;
+    u32 i = 0;
+    while (i < n && AddU32(hashIn.UsedBytes, 1) < cap) {
+        hashIn.AppendByte(modHashes.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+    DmtaSha256Arena(hashIn, hashIn.UsedBytes, dig32);
+    outHex.Reset();
+    DmtaHexDigest(dig32, outHex);
+}
+
+pub bool NatCacheBuildPath(str cacheDir, str keyHex, Arena outPath) {
+    outPath.Reset();
+    u32 dLen = StrLen(cacheDir);
+    u32 kLen = StrLen(keyHex);
+    if (dLen == 0 || kLen != 64 || AddU32(AddU32(dLen, kLen), 8) >= outPath.CapacityBytes) { return false; }
+    outPath.AppendStr(cacheDir);
+    u8 last = StrByteAt(cacheDir, SubU32(dLen, 1));
+    if (last != 47 && last != 92) { outPath.AppendByte(47); }
+    outPath.AppendStr(keyHex);
+    outPath.AppendStr(".dknat");
+    return true;
+}
+
+pub bool NatCacheEncode(str keyHex, in Arena binBuf, Arena outCache) {
+    outCache.Reset();
+    u32 payloadLen = binBuf.UsedBytes;
+    if (StrLen(keyHex) != 64 || AddU32(NatCacheHdrBytes, payloadLen) >= outCache.CapacityBytes) { return false; }
+    using var dig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(binBuf, payloadLen, dig32);
+    if (dig32.UsedBytes < 32) { return false; }
+    CachePutMagic(outCache);
+    outCache.AppendStr(keyHex);
+    CachePutU32Le(outCache, payloadLen);
+    u32 h = 0;
+    while (h < 32) { outCache.AppendByte(dig32.ByteAt(h)); h = AddU32(h, 1); }
+    u32 i = 0;
+    while (i < payloadLen) { outCache.AppendByte(binBuf.ByteAt(i)); i = AddU32(i, 1); }
+    return true;
+}
+
+pub bool NatCacheDecodeVerify(in Arena cacheBuf, str expectedKeyHex, Arena outBin) {
+    outBin.Reset();
+    if (StrLen(expectedKeyHex) != 64 || !CacheMagicOk(cacheBuf)) { return false; }
+    u32 k = 0;
+    while (k < 64) {
+        if (cacheBuf.ByteAt(AddU32(8, k)) != StrByteAt(expectedKeyHex, k)) { return false; }
+        k = AddU32(k, 1);
+    }
+    u32 payloadLen = CacheReadU32Le(cacheBuf, 72);
+    if (AddU32(NatCacheHdrBytes, payloadLen) != cacheBuf.UsedBytes) { return false; }
+    if (AddU32(payloadLen, 1) >= outBin.CapacityBytes) { return false; }
+    u32 i = 0;
+    while (i < payloadLen) {
+        outBin.AppendByte(cacheBuf.ByteAt(AddU32(NatCacheHdrBytes, i)));
+        i = AddU32(i, 1);
+    }
+    using var dig32 = Arena.Scratch(1.KB);
+    DmtaSha256Arena(outBin, payloadLen, dig32);
+    if (dig32.UsedBytes < 32) { return false; }
+    u32 h = 0;
+    while (h < 32) {
+        if (dig32.ByteAt(h) != cacheBuf.ByteAt(AddU32(76, h))) { return false; }
+        h = AddU32(h, 1);
+    }
+    return true;
+}
+
+claim "P5.8 nat_cache policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
