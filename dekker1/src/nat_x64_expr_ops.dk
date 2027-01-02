@@ -315,7 +315,7 @@ pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatSt
     }
     if (baseTy.Kind == NatTyArena) {
         if (StrEq(fn, "UsedBytes")) { NatEncLoadMemDisp(c, 0, 0, 8, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
-        if (StrEq(fn, "Capacity")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
+        if (StrEq(fn, "Capacity") || StrEq(fn, "CapacityBytes")) { NatEncLoadMemDisp(c, 0, 0, 12, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
         if (StrEq(fn, "Truncated")) { NatEncLoadMemDisp(c, 0, 0, 16, 4, false); NrtB2(c, 133, 192); EncSetcc(c, 149, 0); outTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 }; return true; }
     }
     if (baseTy.Kind == NatTyText && StrEq(fn, "Count")) { NatEncLoadMemDisp(c, 0, 0, 24, 4, false); outTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 }; return true; }
@@ -329,9 +329,10 @@ pub bool NatEmitFieldRead(Arena c, in Text text, in NatStructs structs, in NatSt
             }
             if (regLoc != u32.MaxValue) {
                 u32 regPtrOff = 0;
-                if (locals.TryGetAt(regLoc, out var rl)) { regPtrOff = rl.StackOff; }
+                u8 regPassPtr = 0;
+                if (locals.TryGetAt(regLoc, out var rl)) { regPtrOff = rl.StackOff; regPassPtr = rl.PassPtr; }
                 NatEncLoadRbp(c, 1, regPtrOff, 8, false);
-                NatEncLoadMemDisp(c, 1, 1, 0, 8, false);
+                if (regPassPtr != 0) { NatEncLoadMemDisp(c, 1, 1, 0, 8, false); }
                 if (StrEq(fn, "Tag")) {
                     u32 tagOff = 0;
                     if (regs.TryGetAt(baseTy.Idx, out var rg)) { tagOff = rg.TagOff; }
