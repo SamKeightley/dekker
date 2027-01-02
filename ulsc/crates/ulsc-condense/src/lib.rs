@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aarch64;
+pub mod bubble;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ULSC_PROP_CONSTANT_TIME_CLEAN: u32 = 1 << 0;
@@ -17,6 +20,12 @@ pub const ULSC_PROP_PINNED_REGS_INTACT: u32 = 1 << 4;
 pub const ULSC_PROP_CARRY_FLAG_ABI: u32 = 1 << 5;
 pub const ULSC_PROP_RFO_STREAMING_STORES: u32 = 1 << 6;
 pub const ULSC_PROP_SPECTRE_MASKED_LOADS: u32 = 1 << 7;
+pub const ULSC_PROP_EXACT_CARRY_CHAIN: u32 = 1 << 8;
+pub const ULSC_PROP_SPARSE_BITSET_ALGEBRA: u32 = 1 << 9;
+pub const ULSC_PROP_FUSED_CAP_GUARD: u32 = 1 << 10;
+pub const ULSC_PROP_SIMD_PREDICATE_MASK: u32 = 1 << 11;
+pub const ULSC_PROP_LINEAR_ISO_VERIFIED: u32 = 1 << 12;
+pub const ULSC_PROP_FUEL_LEASED: u32 = 1 << 13;
 
 /// Exact 64-byte cache-line-aligned hardware physics & assurance capsule attached
 /// to every compiled `NativeThunk` (`sizeof == 64`, `align == 64`).
@@ -57,8 +66,15 @@ impl UlscCapsule {
         | ULSC_PROP_STACK_BALANCED
         | ULSC_PROP_PINNED_REGS_INTACT;
 
-    const OR_CAPABILITIES: u32 =
-        ULSC_PROP_CARRY_FLAG_ABI | ULSC_PROP_RFO_STREAMING_STORES | ULSC_PROP_SPECTRE_MASKED_LOADS;
+    const OR_CAPABILITIES: u32 = ULSC_PROP_CARRY_FLAG_ABI
+        | ULSC_PROP_RFO_STREAMING_STORES
+        | ULSC_PROP_SPECTRE_MASKED_LOADS
+        | ULSC_PROP_EXACT_CARRY_CHAIN
+        | ULSC_PROP_SPARSE_BITSET_ALGEBRA
+        | ULSC_PROP_FUSED_CAP_GUARD
+        | ULSC_PROP_SIMD_PREDICATE_MASK
+        | ULSC_PROP_LINEAR_ISO_VERIFIED
+        | ULSC_PROP_FUEL_LEASED;
 
     /// Recursive Fixed-Point Condensation Operator (`ULSC = Condense(ULSC &* ULSC)`):
     /// Associatively folds two adjacent or child `UlscCapsule` droplets (instructions ->
@@ -115,13 +131,62 @@ impl UlscCapsule {
 
 /// Declarative `.ulsc` ISA Silicon Axiom Rule parsed from `isa/*.ulsc` in O(N) time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct UlscIsaRule {
     pub name: String,
     pub params: Vec<String>,
     pub consume_droplets: Vec<String>,
     pub produce_droplets: Vec<String>,
+    pub typed_consume: Vec<bubble::SiliconDroplet>,
+    pub typed_produce: Vec<bubble::SiliconDroplet>,
     pub cyc: u32,
+    pub uops: u32,
+    pub stack_delta: i32,
     pub ct_safe: bool,
+    pub spectre_mask: bool,
+    pub cf_abi: bool,
+    pub rfo_stream: bool,
+    pub fuel_gate: bool,
+}
+
+fn parse_physics_clause(ph: &str) -> (u32, u32, i32, bool, bool, bool, bool, bool) {
+    let mut cyc = 1u32;
+    let mut uops = 1u32;
+    let mut stack_delta = 0i32;
+    let mut ct_safe = true;
+    let mut spectre_mask = false;
+    let mut cf_abi = false;
+    let mut rfo_stream = false;
+    let mut fuel_gate = false;
+    for kv in ph.split_whitespace() {
+        if let Some(v) = kv.strip_prefix("cyc=") {
+            cyc = v.parse::<u32>().unwrap_or(1);
+        } else if let Some(v) = kv.strip_prefix("uops=") {
+            uops = v.parse::<u32>().unwrap_or(1);
+        } else if let Some(v) = kv.strip_prefix("stack=") {
+            stack_delta = v.parse::<i32>().unwrap_or(0);
+        } else if let Some(v) = kv.strip_prefix("ct_safe=") {
+            ct_safe = v == "true";
+        } else if let Some(v) = kv.strip_prefix("spectre_mask=") {
+            spectre_mask = v == "true";
+        } else if let Some(v) = kv.strip_prefix("cf_abi=") {
+            cf_abi = v == "true";
+        } else if let Some(v) = kv.strip_prefix("rfo_stream=") {
+            rfo_stream = v == "true";
+        } else if let Some(v) = kv.strip_prefix("fuel_gate=") {
+            fuel_gate = v == "true";
+        }
+    }
+    (
+        cyc,
+        uops,
+        stack_delta,
+        ct_safe,
+        spectre_mask,
+        cf_abi,
+        rfo_stream,
+        fuel_gate,
+    )
 }
 
 fn parse_rule_block(
@@ -145,8 +210,7 @@ fn parse_rule_block(
     *idx += 1;
     let mut consume_droplets = Vec::new();
     let mut produce_droplets = Vec::new();
-    let mut cyc = 1u32;
-    let mut ct_safe = true;
+    let mut phys = (1u32, 1u32, 0i32, true, false, false, false, false);
     while *idx < lines.len() && lines[*idx] != "}" {
         let sub = lines[*idx];
         if let Some(c) = sub.strip_prefix("consume:") {
@@ -162,24 +226,34 @@ fn parse_rule_block(
                 .filter(|s| !s.is_empty())
                 .collect();
         } else if let Some(ph) = sub.strip_prefix("physics:") {
-            for kv in ph.split_whitespace() {
-                if let Some(v) = kv.strip_prefix("cyc=") {
-                    cyc = v.parse::<u32>().unwrap_or(1);
-                } else if let Some(v) = kv.strip_prefix("ct_safe=") {
-                    ct_safe = v == "true";
-                }
-            }
+            phys = parse_physics_clause(ph);
         }
         *idx += 1;
     }
     *idx += 1; // skip closing `}`
+    let typed_consume = consume_droplets
+        .iter()
+        .map(|a| bubble::parse_silicon_droplet(a))
+        .collect::<Result<Vec<_>, _>>()?;
+    let typed_produce = produce_droplets
+        .iter()
+        .map(|a| bubble::parse_silicon_droplet(a))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(UlscIsaRule {
         name,
         params,
         consume_droplets,
         produce_droplets,
-        cyc,
-        ct_safe,
+        typed_consume,
+        typed_produce,
+        cyc: phys.0,
+        uops: phys.1,
+        stack_delta: phys.2,
+        ct_safe: phys.3,
+        spectre_mask: phys.4,
+        cf_abi: phys.5,
+        rfo_stream: phys.6,
+        fuel_gate: phys.7,
     })
 }
 
@@ -719,7 +793,7 @@ mod tests {
         let (arch, pinned, rules) = parse_ulsc_isa_catalog(src).expect("valid x86_64_core.ulsc");
         assert_eq!(arch, "x86_64");
         assert_eq!(pinned, vec!["r14".to_owned(), "r15".to_owned()]);
-        assert_eq!(rules.len(), 8);
+        assert_eq!(rules.len(), 26);
 
         let a = condense_silicon_stream(
             &BTreeMap::new(),
@@ -747,5 +821,98 @@ mod tests {
         let right = a.compose(b.compose(c));
         assert_eq!(left, right);
         assert_eq!(left.to_le_bytes().len(), 64);
+    }
+
+    #[test]
+    fn algebraic_bubbling_crystallizes_all_ten_families_across_x86_64_and_aarch64() {
+        use crate::bubble::{
+            condense_rule_trace, parse_typed_isa_catalog, BubbleViolation, LogicalPrimitive,
+            RuleInvocation,
+        };
+
+        let x64_cat = parse_typed_isa_catalog(include_str!("../../../isa/x86_64_core.ulsc"))
+            .expect("typed x86_64 catalog");
+        let a64_cat = parse_typed_isa_catalog(include_str!("../../../isa/aarch64_core.ulsc"))
+            .expect("typed aarch64 catalog");
+        assert_eq!(x64_cat.rules.len(), 26);
+        assert_eq!(a64_cat.rules.len(), 31);
+
+        let iso_caps = BTreeSet::from(["slot_ptr".to_owned(), "msg_ptr".to_owned()]);
+        let mut taints = BTreeMap::new();
+        taints.insert("rax".to_owned(), SecTaint::Secret);
+        taints.insert("rdx".to_owned(), SecTaint::Secret);
+
+        let x64_trace = vec![
+            RuleInvocation::new("x64.and_mask_pow2", &["rsi", "0x3ff"]),
+            RuleInvocation::new("x64.mov_load_sib_masked", &["r8", "rdi", "rsi", "8"]),
+            RuleInvocation::new("x64.cmp_u64_imm", &["rcx", "8"]),
+            RuleInvocation::new("x64.jb_carry_exit", &["+24"]),
+            RuleInvocation::new("x64.scratch_mark", &["r12", "r13"]),
+            RuleInvocation::new("x64.scratch_bump", &["r12", "r13", "64"]),
+            RuleInvocation::new("x64.scratch_rewind", &["r12", "r13"]),
+            RuleInvocation::new("x64.vmovntps_stream", &["rdi", "ymm0"]),
+            RuleInvocation::new("x64.add_u64_carry_init", &["rax", "r9"]),
+            RuleInvocation::new("x64.adc_u64_carry_chain", &["rdx", "r10"]),
+            RuleInvocation::new("x64.tzcnt_u64", &["r11", "rbx"]),
+            RuleInvocation::new("x64.blsr_clear_lsb", &["rbx", "rbx"]),
+            RuleInvocation::new("x64.popcnt_u64", &["r8", "rbx"]),
+            RuleInvocation::new("x64.cmp_bounds_u32", &["esi", "ecx"]),
+            RuleInvocation::new("x64.sbb_or_gen_fuse", &["r8", "r9", "r10"]),
+            RuleInvocation::new("x64.jne_cap_exit", &["+16"]),
+            RuleInvocation::new("x64.vpcmpeqb_ymm", &["ymm2", "ymm0", "ymm1"]),
+            RuleInvocation::new("x64.vpmovmskb_u32", &["ecx", "ymm2"]),
+            RuleInvocation::new("x64.perceus_reuse_iso", &["slot_ptr", "r8"]),
+            RuleInvocation::new("x64.mov_release_send_iso", &["chan_ptr", "msg_ptr"]),
+            RuleInvocation::new("x64.sub_r15_fuel_lease", &["64"]),
+        ];
+
+        let x64_rep = condense_rule_trace(&x64_cat, &taints, &iso_caps, &x64_trace, true)
+            .expect("x86_64 10-family trace bubbles cleanly");
+        assert_eq!(x64_rep.primitives.len(), 11); // 10 families (family 9 tested both Perceus + SendIso)
+        let families: BTreeSet<u8> = x64_rep.primitives.iter().map(LogicalPrimitive::family_number).collect();
+        assert_eq!(families.len(), 10);
+        assert!(x64_rep.cancelled_wires.len() >= 5);
+        assert_ne!(x64_rep.capsule.assurance_flags & ULSC_PROP_CONSTANT_TIME_CLEAN, 0);
+        assert!(x64_rep.live_iso_caps.contains("slot_ptr"));
+        assert!(!x64_rep.live_iso_caps.contains("msg_ptr"));
+
+        // Verify double-send of consumed linear `Iso` capability fails closed!
+        let bad_double_send = vec![
+            RuleInvocation::new("x64.mov_release_send_iso", &["chan_ptr", "msg_ptr"]),
+            RuleInvocation::new("x64.mov_release_send_iso", &["chan_ptr", "msg_ptr"]),
+        ];
+        assert!(matches!(
+            condense_rule_trace(&x64_cat, &BTreeMap::new(), &iso_caps, &bad_double_send, false),
+            Err(BubbleViolation::LinearCapabilityConsumed { step: 1, .. })
+        ));
+
+        // Verify ARM64 dual trace bubbles the same logical primitives!
+        let a64_trace = vec![
+            RuleInvocation::new("a64.and_w_pow2_mask", &["w1", "0x3ff"]),
+            RuleInvocation::new("a64.ldr_x_scaled_lsl3_masked", &["x8", "x0", "w1"]),
+            RuleInvocation::new("a64.subs_cmp_u64_imm", &["x2", "8"]),
+            RuleInvocation::new("a64.b_lo_borrow_exit", &["+24"]),
+            RuleInvocation::new("a64.scratch_mark", &["x19", "x20"]),
+            RuleInvocation::new("a64.scratch_bump", &["x19", "x20", "64"]),
+            RuleInvocation::new("a64.scratch_rewind", &["x19", "x20"]),
+            RuleInvocation::new("a64.stnp_x_stream", &["x8", "x9", "x0", "0"]),
+            RuleInvocation::new("a64.adds_x_carry_init", &["x0", "x0", "x2"]),
+            RuleInvocation::new("a64.adcs_x_carry_chain", &["x1", "x1", "x3"]),
+            RuleInvocation::new("a64.rbit_clz_ctz64", &["x9", "x10"]),
+            RuleInvocation::new("a64.bic_clear_lsb64", &["x10", "x10"]),
+            RuleInvocation::new("a64.cnt_popcnt64", &["x11", "x10"]),
+            RuleInvocation::new("a64.cmp_bounds_u32", &["w1", "w2"]),
+            RuleInvocation::new("a64.ccmp_gen_eq_u32", &["w3", "w8"]),
+            RuleInvocation::new("a64.b_ne_cap_exit", &["+16"]),
+            RuleInvocation::new("a64.cmeq_v16b", &["v2", "v0", "v1"]),
+            RuleInvocation::new("a64.umov_lane_mask_u32", &["w9", "v2"]),
+            RuleInvocation::new("a64.perceus_reuse_iso", &["slot_ptr", "x8"]),
+            RuleInvocation::new("a64.stlr_release_send_iso", &["chan_ptr", "msg_ptr"]),
+            RuleInvocation::new("a64.subs_x28_fuel_lease", &["64"]),
+        ];
+        let a64_rep = condense_rule_trace(&a64_cat, &BTreeMap::new(), &iso_caps, &a64_trace, true)
+            .expect("aarch64 10-family trace bubbles cleanly");
+        let a64_families: BTreeSet<u8> = a64_rep.primitives.iter().map(LogicalPrimitive::family_number).collect();
+        assert_eq!(a64_families.len(), 10);
     }
 }

@@ -77,6 +77,13 @@ pub enum SiliconOpA64 {
     Ret,
 }
 
+/// Condenses an ARM64 (`aarch64`) `SiliconOpA64` stream into a verified 64-byte `UlscCapsule`.
+///
+/// # Errors
+/// Fails closed with `A64Violation` if any instruction clobbers pinned `X18`/`X27`/`X28`,
+/// leaks `Secret` taint into non-constant-time sinks, performs an unmasked dynamic load,
+/// or exceeds the Menhir 256-cycle fuel window.
+#[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub fn condense_aarch64_stream(
     initial_taints: &BTreeMap<A64Reg, SecTaint>,
     ops: &[SiliconOpA64],
