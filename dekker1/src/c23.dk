@@ -8,11 +8,14 @@
 namespace Dekker1.C23;
 
 using Dekker1.Ast;
+using Dekker1.Bcast;
+using Dekker1.BcastIr;
 using Dekker1.C23Bck;
 using Dekker1.C23Clib;
 using Dekker1.C23Helpers;
 using Dekker1.C23Mem;
 using Dekker1.C23Par;
+using Dekker1.Diag;
 using Dekker1.DirEffects;
 using Dekker1.Token;
 
@@ -102,7 +105,7 @@ region C23fTypeEnv[64] {
 }
 
 [Static]
-region C23fState[64] {
+region C23fState[2_048] {
     u32 TmpSeq;
     u32 RetTypeSlot;
     TextId RetType;
@@ -117,6 +120,17 @@ region C23fState[64] {
     u32 ClosureDepth;
     u32 DeferRunning;
     u32 DeferEphemDecl;
+    u32 DynTabCount;
+    u32 DynImplCount;
+    TextId DynProtoName;
+    TextId DynBrandSym;
+    u16 DynBrandId;
+    u32 DynImplTableId;
+    u16 DynImplTag;
+    TextId DynImplRegName;
+    TextId DynImplMethodName;
+    u32 DynImplTargetDecl;
+    u32 DynImplSelfReadOnly;
 }
 
 [Static]
@@ -168,6 +182,22 @@ struct C23fIntWidth {
     u32 Bits;
     u32 IsSigned;
     u32 IsFloat;
+}
+
+struct C23fSelfTrack {
+    TextId Alias0;
+    TextId Alias1;
+    TextId Alias2;
+    TextId Alias3;
+    TextId Row0;
+    TextId Row1;
+    TextId Row2;
+    TextId Row3;
+    TextId Row4;
+    TextId Row5;
+    TextId Row6;
+    TextId Row7;
+    u32 Overflowed;
 }
 
 void EmitLn(Arena outBuf, str line) {
@@ -618,6 +648,13 @@ void EmitCType(in Decls decls, in Text text, TextId tySym, Arena outBuf) {
     }
     if (StrEq(s, "Id") || StrEq(s, "OwnedId")) {
         outBuf.AppendStr("DkId");
+        return;
+    }
+    if (
+        StrEq(s, "Dyn")
+        || (StrLen(s) >= 4 && StrByteAt(s, 0) == 68 && StrByteAt(s, 1) == 121 && StrByteAt(s, 2) == 110 && StrByteAt(s, 3) == 60)
+    ) {
+        outBuf.AppendStr("DkDynHandle");
         return;
     }
     if (StrEq(s, "SliceRange")) {
@@ -5738,8 +5775,325 @@ void C23fInitState(C23fState st, in C23hOpts opts, TextId nsSym, u32 detectedMai
             s.ClosureDepth = 0;
             s.DeferRunning = 0;
             s.DeferEphemDecl = 0;
+            s.DynTabCount = 0;
+            s.DynImplCount = 0;
+            s.DynProtoName = 0;
+            s.DynBrandSym = 0;
+            s.DynBrandId = 0;
+            s.DynImplTableId = 0;
+            s.DynImplTag = 0;
+            s.DynImplRegName = 0;
+            s.DynImplMethodName = 0;
+            s.DynImplTargetDecl = u32.MaxValue;
+            s.DynImplSelfReadOnly = 0;
         }
     }
+}
+
+void C23fBuildAndLoadDynTables(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in DeffReachable reachable,
+    Text text,
+    C23fState st,
+    BcastDynTables dynTables,
+    BcastDynImpls dynImpls,
+) {
+    using var dynDiags = Diagnostics.Init();
+    BcastBuildDynTables(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        reachable,
+        0,
+        text,
+        dynDiags,
+        dynTables,
+        dynImpls,
+    );
+
+    u32 tCnt = dynTables.LiveCount;
+    u32 iCnt = dynImpls.LiveCount;
+    if (st.TryGetAt(0, out var s0)) {
+        s0.DynTabCount = tCnt;
+        s0.DynImplCount = iCnt;
+    }
+    if (tCnt == 0 && iCnt == 0) {
+        return;
+    }
+    u32 maxRows = tCnt;
+    if (iCnt > maxRows) {
+        maxRows = iCnt;
+    }
+    if (maxRows > 2_048) {
+        maxRows = 2_048;
+    }
+    while (st.LiveCount < maxRows) {
+        var sid = st.Spawn();
+        if (st.TryGet(sid, out var ns)) {
+            ns.DynTabCount = 0;
+            ns.DynImplCount = 0;
+            ns.DynProtoName = 0;
+            ns.DynBrandSym = 0;
+            ns.DynBrandId = 0;
+            ns.DynImplTableId = 0;
+            ns.DynImplTag = 0;
+            ns.DynImplRegName = 0;
+            ns.DynImplMethodName = 0;
+            ns.DynImplTargetDecl = u32.MaxValue;
+            ns.DynImplSelfReadOnly = 0;
+        }
+    }
+    u32 ti = 0;
+    while (ti < tCnt && ti < 2_048) {
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            if (st.TryGetAt(ti, out var dst)) {
+                dst.DynProtoName = dt.ProtoName;
+                dst.DynBrandSym = dt.BrandSym;
+                dst.DynBrandId = dt.BrandId;
+            }
+        }
+        ti = AddU32(ti, 1);
+    }
+    u32 ii = 0;
+    while (ii < iCnt && ii < 2_048) {
+        if (dynImpls.TryGetAt(ii, out var imp)) {
+            bool methodMut = C23fDynMethodMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                dynImpls,
+                imp.TableId,
+                text.Get(imp.MethodName),
+            );
+
+            if (st.TryGetAt(ii, out var dstI)) {
+                dstI.DynImplTableId = imp.TableId;
+                dstI.DynImplTag = imp.ImplTag;
+                dstI.DynImplRegName = imp.ImplRegName;
+                dstI.DynImplMethodName = imp.MethodName;
+                dstI.DynImplTargetDecl = imp.TargetDeclSlot;
+                if (methodMut) {
+                    dstI.DynImplSelfReadOnly = 0;
+                } else {
+                    dstI.DynImplSelfReadOnly = 1;
+                }
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+}
+
+u32 C23fStDynTabCount(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.DynTabCount;
+    }
+    return 0;
+}
+
+u32 C23fStDynImplCount(in C23fState st) {
+    if (st.TryGetAt(0, out var s)) {
+        return s.DynImplCount;
+    }
+    return 0;
+}
+
+bool C23fStIsReadOnlyDynImplFn(in C23fState st, u32 declSlot) {
+    if (C23fStDynTabCount(st) == 0) {
+        return false;
+    }
+    u32 iCnt = C23fStDynImplCount(st);
+    u32 ii = 0;
+    while (ii < iCnt) {
+        if (st.TryGetAt(ii, out var row)) {
+            if (row.DynImplTargetDecl == declSlot && row.DynImplSelfReadOnly == 1) {
+                return true;
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    return false;
+}
+
+bool C23fStDynMethodIsReadOnly(in C23fState st, in Text text, u32 tableId, str methodName) {
+    if (C23fStDynTabCount(st) == 0) {
+        return false;
+    }
+    u32 iCnt = C23fStDynImplCount(st);
+    bool foundAny = false;
+    u32 ii = 0;
+    while (ii < iCnt) {
+        if (st.TryGetAt(ii, out var row)) {
+            if (
+                row.DynImplTableId == tableId
+                && StrEq(text.Get(row.DynImplMethodName), methodName)
+            ) {
+                foundAny = true;
+                if (row.DynImplSelfReadOnly == 0) {
+                    return false;
+                }
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    return foundAny;
+}
+
+bool C23fIsDynTypeNode(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            return tn.Kind == 15;
+        }
+    }
+    return false;
+}
+
+TextId C23fDynProtoSym(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 15 && tn.InnerSlot != u32.MaxValue) {
+                if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                    return ptn.Name;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+TextId C23fDynBrandSym(in TypeNodes typeNodes, u32 typeSlot) {
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (tn.Kind == 15) {
+                return tn.UnitOrBrand;
+            }
+        }
+    }
+    return 0;
+}
+
+bool C23fNamesMatchStripped(Text text, TextId nsSym, str a, str b) {
+    if (StrEq(a, b)) {
+        return true;
+    }
+    str ca = text.Get(C23fStripName(text, nsSym, a));
+    str cb = text.Get(C23fStripName(text, nsSym, b));
+    return StrEq(ca, cb);
+}
+
+bool C23fBrandEq(str a, str b) {
+    u32 aLen = StrLen(a);
+    u32 bLen = StrLen(b);
+    u32 ai = 0;
+    u32 bi = 0;
+    if (aLen > 0 && StrByteAt(a, 0) == 64) {
+        ai = 1;
+    }
+    if (bLen > 0 && StrByteAt(b, 0) == 64) {
+        bi = 1;
+    }
+    if (SubU32(aLen, ai) != SubU32(bLen, bi)) {
+        return false;
+    }
+    while (ai < aLen && bi < bLen) {
+        if (StrByteAt(a, ai) != StrByteAt(b, bi)) {
+            return false;
+        }
+        ai = AddU32(ai, 1);
+        bi = AddU32(bi, 1);
+    }
+    return true;
+}
+
+u32 C23fUnwrapOptOrResTypeSlot(in TypeNodes typeNodes, u32 typeSlot, u32 wantKind) {
+    // wantKind: 1=ok (from Kind 2), 2=err (from Kind 2), 3=some (from Kind 1)
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, typeSlot);
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var tn)) {
+            if (wantKind == 1 && tn.Kind == 2) {
+                return tn.InnerSlot;
+            }
+            if (wantKind == 2 && tn.Kind == 2) {
+                return tn.ErrSlot;
+            }
+            if (wantKind == 3 && tn.Kind == 1) {
+                return tn.InnerSlot;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+u32 C23fFindDynTableId(in C23fState st, Text text, str protoStr, str brandStr) {
+    u32 tCnt = C23fStDynTabCount(st);
+    TextId nsSym = C23fStNsSym(st);
+    if (StrLen(brandStr) > 0) {
+        u32 ti = 0;
+        while (ti < tCnt) {
+            if (st.TryGetAt(ti, out var row)) {
+                if (
+                    C23fNamesMatchStripped(text, nsSym, text.Get(row.DynProtoName), protoStr)
+                    && C23fBrandEq(text.Get(row.DynBrandSym), brandStr)
+                ) {
+                    return ti;
+                }
+            }
+            ti = AddU32(ti, 1);
+        }
+        return u32.MaxValue;
+    }
+    u32 ti2 = 0;
+    while (ti2 < tCnt) {
+        if (st.TryGetAt(ti2, out var row2)) {
+            if (C23fNamesMatchStripped(text, nsSym, text.Get(row2.DynProtoName), protoStr)) {
+                return ti2;
+            }
+        }
+        ti2 = AddU32(ti2, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 C23fFindActiveRegionVarByName(in C23fVars vars, in C23fState st, Text text, str targetRegName) {
+    TextId nsSym = C23fStNsSym(st);
+    u32 i = vars.LiveCount;
+    while (i > 0) {
+        i = SubU32(i, 1);
+        if (vars.TryGetAt(i, out var v)) {
+            if (
+                v.Active == 1
+                && (v.Kind == 2 || v.Kind == 3 || v.Kind == 20)
+                && v.RegionName != 0
+                && C23fNamesMatchStripped(text, nsSym, text.Get(v.RegionName), targetRegName)
+            ) {
+                return i;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+bool C23fStrStartsWithDyn(str s) {
+    if (StrEq(s, "Dyn")) {
+        return true;
+    }
+    return StrLen(s) >= 4 && StrByteAt(s, 0) == 68 && StrByteAt(s, 1) == 121 && StrByteAt(s, 2) == 110 && StrByteAt(s, 3) == 60;
 }
 
 u32 C23fNextSeq(C23fState st) {
@@ -6990,6 +7344,10 @@ void C23fEmitCTypeSpec(
                 C23hPushStr(outBuf, "DkIdChannel");
                 return;
             }
+            if (tn.Kind == 15) {
+                C23hPushStr(outBuf, "DkDynHandle");
+                return;
+            }
             if (tn.Kind == 4) {
                 str baseStr = text.Get(C23fStripName(text, 0, text.Get(tn.Name)));
                 if (C23fIsIdLikeName(baseStr)) {
@@ -7064,6 +7422,10 @@ void C23fEmitCTypeSpec(
             if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
                 u32 inSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
                 if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                    if (inTn.Kind == 15) {
+                        C23hPushStr(outBuf, "DkOpt_DkDynHandle");
+                        return;
+                    }
                     TextId inSub = C23fSubstSym(tenv, inTn.Name);
                     str inStr = text.Get(inSub);
                     using var resIn = Arena.Scratch(256);
@@ -7091,6 +7453,10 @@ void C23fEmitCTypeSpec(
     }
     TextId fbSub = C23fSubstSym(tenv, fallbackSym);
     str fbStr = text.Get(fbSub);
+    if (C23fStrStartsWithDyn(fbStr)) {
+        C23hPushStr(outBuf, "DkDynHandle");
+        return;
+    }
     if (C23fFindMonoBySpecName(monoSpecs, text, 1, fbStr) != u32.MaxValue) {
         C23hPushStr(outBuf, fbStr);
         return;
@@ -8311,6 +8677,10 @@ C23fExprInfo C23fInferExprInfoDepth(
                 if (lInf.DkType != 0 && !StrEq(text.Get(lInf.DkType), "none")) {
                     var res = lInf;
                     res.DkType = C23fUnwrapOptTypeSym(aliases, text, lInf.DkType);
+                    u32 unwrappedSlot = C23fUnwrapOptOrResTypeSlot(typeNodes, lInf.TypeSlot, 3);
+                    if (unwrappedSlot != u32.MaxValue) {
+                        res.TypeSlot = unwrappedSlot;
+                    }
                     res.Kind = 1;
                     return res;
                 }
@@ -8449,6 +8819,64 @@ C23fExprInfo C23fInferCallInfo(
     }
     if (ce.Tag == ExprsTag.Field) {
         str mStr = text.Get(ce.FieldName);
+        if (C23fStDynTabCount(st) > 0) {
+            var dynRecvInf = C23fInferExprInfoDepth(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                AddU32(depth, 1),
+                text,
+            );
+
+            if (C23fIsDynTypeNode(typeNodes, dynRecvInf.TypeSlot)) {
+                TextId pSym = C23fDynProtoSym(typeNodes, dynRecvInf.TypeSlot);
+                str pName = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(pSym)));
+                u32 ifSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.InterfaceDecl, pName);
+
+                if (ifSlot != u32.MaxValue) {
+                    if (decls.TryGetAt(ifSlot, out var ifd)) {
+                        u32 curM = ifd.MemberFirst;
+                        u32 mSteps = 0;
+                        while (curM != u32.MaxValue && mSteps < 256) {
+                            if (!members.TryGetAt(curM, out var mm)) {
+                                break;
+                            }
+                            if ((mm.MemberFlags & 256) != 0 && StrEq(text.Get(mm.Name), mStr)) {
+                                var rInf = C23fEmptyInfo();
+                                rInf.DkType = mm.TypeName;
+                                rInf.TypeSlot = mm.TypeSlot;
+                                u32 errSlot = C23fUnwrapOptOrResTypeSlot(typeNodes, mm.TypeSlot, 2);
+                                if (errSlot != u32.MaxValue) {
+                                    u32 uErr = C23fUnwrapRefinedNode(typeNodes, errSlot);
+                                    if (uErr != u32.MaxValue) {
+                                        if (typeNodes.TryGetAt(uErr, out var etn)) {
+                                            rInf.ErrType = etn.Name;
+                                        }
+                                    }
+                                }
+                                rInf.Kind = 1;
+                                return rInf;
+                            }
+                            curM = mm.NextMember;
+                            mSteps = AddU32(mSteps, 1);
+                        }
+                    }
+                }
+                return C23fEmptyInfo();
+            }
+        }
         if (StrEq(mStr, "AsBytes")) {
             var bInf = C23fInferExprInfoDepth(
                 decls,
@@ -8839,6 +9267,15 @@ C23fExprInfo C23fInferCallInfo(
     }
     if (ce.Tag == ExprsTag.Ident) {
         str fnStr = text.Get(ce.Sym);
+        if (StrEq(fnStr, "DynPack") && ce.TypeSlot != u32.MaxValue) {
+            var dInf = C23fEmptyInfo();
+            dInf.DkType = text.Intern("Dyn");
+            dInf.TypeSlot = ce.TypeSlot;
+            dInf.RegionName = C23fDynProtoSym(typeNodes, ce.TypeSlot);
+            dInf.RegionVar = C23fDynBrandSym(typeNodes, ce.TypeSlot);
+            dInf.Kind = 1;
+            return dInf;
+        }
         if (StrEq(fnStr, "StrLen") || StrEq(fnStr, "CliArgCount")) {
             var inf = C23fEmptyInfo();
             inf.DkType = text.Intern("u32");
@@ -10601,10 +11038,13 @@ void C23fMaybeEmitOptTypedef(
     if (StrLen(inner) == 0 || StrEq(inner, "void") || C23fIsIdLikeName(inner)) {
         return;
     }
+    if (C23fStrStartsWithDyn(inner)) {
+        return;
+    }
     using var mangBuf = Arena.Scratch(256);
     C23hMangleTypeAtom(aliases, text, inner, mangBuf);
     str mang = mangBuf.AsStr();
-    if (C23fArenaContainsLine(seen, mang)) {
+    if (StrEq(mang, "DkDynHandle") || C23fArenaContainsLine(seen, mang)) {
         return;
     }
     C23fArenaAddLine(seen, mang);
@@ -10672,11 +11112,19 @@ void C23fEmitResultAndOptTypedefs(
                     C23hEmitLn(outBuf, "    bool is_ok;");
                     if (!StrEq(okM.AsStr(), "void")) {
                         C23hPushStr(outBuf, "    ");
-                        C23hEmitCType(decls, aliases, text, text.Get(d.RetType), outBuf);
+                        if (C23fStrStartsWithDyn(text.Get(d.RetType))) {
+                            C23hPushStr(outBuf, "DkDynHandle");
+                        } else {
+                            C23hEmitCType(decls, aliases, text, text.Get(d.RetType), outBuf);
+                        }
                         C23hEmitLn(outBuf, " ok;");
                     }
                     C23hPushStr(outBuf, "    ");
-                    C23hEmitCType(decls, aliases, text, text.Get(d.RetErrType), outBuf);
+                    if (C23fStrStartsWithDyn(text.Get(d.RetErrType))) {
+                        C23hPushStr(outBuf, "DkDynHandle");
+                    } else {
+                        C23hEmitCType(decls, aliases, text, text.Get(d.RetErrType), outBuf);
+                    }
                     C23hEmitLn(outBuf, " err;");
                     C23hPushStr(outBuf, "} ");
                     C23hPushStr(outBuf, rKey);
@@ -10687,6 +11135,92 @@ void C23fEmitResultAndOptTypedefs(
             }
         }
         di = AddU32(di, 1);
+    }
+
+    // Also emit `DkRes_DkDynHandle_<Err>` / `DkRes_<Ok>_DkDynHandle` typedefs from TypeNodes Kind == 2
+    u32 rti = 0;
+    while (rti < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(rti, out var rtn)) {
+            if (rtn.Kind == 2 && rtn.InnerSlot != u32.MaxValue && rtn.ErrSlot != u32.MaxValue) {
+                u32 okS = C23fUnwrapRefinedNode(typeNodes, rtn.InnerSlot);
+                u32 errS = C23fUnwrapRefinedNode(typeNodes, rtn.ErrSlot);
+                bool okIsDyn = false;
+                bool errIsDyn = false;
+                TextId okSym = 0;
+                TextId errSym = 0;
+                if (okS != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(okS, out var okTn)) {
+                        okIsDyn = (okTn.Kind == 15);
+                        okSym = okTn.Name;
+                    }
+                }
+                if (errS != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(errS, out var errTn)) {
+                        errIsDyn = (errTn.Kind == 15);
+                        errSym = errTn.Name;
+                    }
+                }
+                if (okIsDyn || errIsDyn) {
+                    str okRaw = text.Get(okSym);
+                    if (okIsDyn) {
+                        okRaw = "DkDynHandle";
+                    }
+                    str errRaw = text.Get(errSym);
+                    if (errIsDyn) {
+                        errRaw = "DkDynHandle";
+                    }
+                    using var okM2 = Arena.Scratch(256);
+                    using var errM2 = Arena.Scratch(256);
+                    C23hMangleTypeAtom(aliases, text, okRaw, okM2);
+                    C23hMangleTypeAtom(aliases, text, errRaw, errM2);
+                    using var keyBuf2 = Arena.Scratch(512);
+                    C23hPushStr(keyBuf2, "DkRes_");
+                    C23hPushStr(keyBuf2, okM2.AsStr());
+                    C23hPushByte(keyBuf2, 95);
+                    C23hPushStr(keyBuf2, errM2.AsStr());
+                    str rKey2 = keyBuf2.AsStr();
+                    if (!C23fArenaContainsLine(seenRes, rKey2)) {
+                        C23fArenaAddLine(seenRes, rKey2);
+                        C23hPushStr(outBuf, "#ifndef DK_RES_");
+                        C23hPushStr(outBuf, okM2.AsStr());
+                        C23hPushByte(outBuf, 95);
+                        C23hPushStr(outBuf, errM2.AsStr());
+                        C23hEmitLn(outBuf, "_DEFINED");
+                        C23hPushStr(outBuf, "#define DK_RES_");
+                        C23hPushStr(outBuf, okM2.AsStr());
+                        C23hPushByte(outBuf, 95);
+                        C23hPushStr(outBuf, errM2.AsStr());
+                        C23hEmitLn(outBuf, "_DEFINED");
+                        C23hPushStr(outBuf, "typedef struct ");
+                        C23hPushStr(outBuf, rKey2);
+                        C23hEmitLn(outBuf, " {");
+                        C23hEmitLn(outBuf, "    bool is_ok;");
+                        if (!StrEq(okM2.AsStr(), "void")) {
+                            C23hPushStr(outBuf, "    ");
+                            if (okIsDyn) {
+                                C23hPushStr(outBuf, "DkDynHandle");
+                            } else {
+                                C23hEmitCType(decls, aliases, text, okRaw, outBuf);
+                            }
+                            C23hEmitLn(outBuf, " ok;");
+                        }
+                        C23hPushStr(outBuf, "    ");
+                        if (errIsDyn) {
+                            C23hPushStr(outBuf, "DkDynHandle");
+                        } else {
+                            C23hEmitCType(decls, aliases, text, errRaw, outBuf);
+                        }
+                        C23hEmitLn(outBuf, " err;");
+                        C23hPushStr(outBuf, "} ");
+                        C23hPushStr(outBuf, rKey2);
+                        C23hEmitLn(outBuf, ";");
+                        C23hEmitLn(outBuf, "#endif");
+                        C23hEmitLn(outBuf, "");
+                    }
+                }
+            }
+        }
+        rti = AddU32(rti, 1);
     }
 
     using var seenOpt = Arena.Scratch(4.KB);
@@ -10776,15 +11310,17 @@ void C23fEmitResultAndOptTypedefs(
             if (tn.Kind == 1 && tn.InnerSlot != u32.MaxValue) {
                 u32 inSlot = C23fUnwrapRefinedNode(typeNodes, tn.InnerSlot);
                 if (typeNodes.TryGetAt(inSlot, out var inTn)) {
-                    C23fMaybeEmitOptTypedef(
-                        decls,
-                        aliases,
-                        text,
-                        text.Get(inTn.Name),
-                        true,
-                        seenOpt,
-                        outBuf,
-                    );
+                    if (inTn.Kind != 15) {
+                        C23fMaybeEmitOptTypedef(
+                            decls,
+                            aliases,
+                            text,
+                            text.Get(inTn.Name),
+                            true,
+                            seenOpt,
+                            outBuf,
+                        );
+                    }
                 }
             }
         }
@@ -13208,11 +13744,15 @@ void C23fHoistSwitchExpr(
             u32 armInd = AddU32(indent, 1);
             if (arm.BindVar != 0 && !StrEq(text.Get(arm.BindVar), "_")) {
                 TextId bTy = 0;
+                u32 bTySlot = u32.MaxValue;
                 if (arm.PatKind == 2) {
                     bTy = scrInf.DkType;
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 1);
                 } else if (arm.PatKind == 3) {
                     bTy = scrInf.ErrType;
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 2);
                 } else if (arm.PatKind == 4) {
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 3);
                     if (scrIsOptId) {
                         bTy = text.Intern("Id");
                     } else if (scrInf.DkType != 0) {
@@ -13221,6 +13761,10 @@ void C23fHoistSwitchExpr(
                 }
                 if (bTy != 0 && !StrEq(text.Get(bTy), "void")) {
                     C23hEmitIndent(outBuf, armInd);
+                    u32 emitTySlot = u32.MaxValue;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        emitTySlot = bTySlot;
+                    }
                     C23fEmitCTypeSpec(
                         decls,
                         typeNodes,
@@ -13228,7 +13772,7 @@ void C23fHoistSwitchExpr(
                         aliases,
                         monoSpecs,
                         tenv,
-                        u32.MaxValue,
+                        emitTySlot,
                         bTy,
                         text,
                         outBuf,
@@ -13251,14 +13795,20 @@ void C23fHoistSwitchExpr(
                     C23hPushStr(outBuf, "(void)");
                     C23hPushStr(outBuf, text.Get(arm.BindVar));
                     C23hEmitLn(outBuf, ";");
+                    TextId bRegName = scrInf.RegionName;
+                    TextId bRegVar = scrInf.RegionVar;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        bRegName = C23fDynProtoSym(typeNodes, bTySlot);
+                        bRegVar = C23fDynBrandSym(typeNodes, bTySlot);
+                    }
                     C23fPushVarFull(
                         vars,
                         arm.BindVar,
                         1,
                         bTy,
-                        u32.MaxValue,
-                        scrInf.RegionName,
-                        scrInf.RegionVar,
+                        bTySlot,
+                        bRegName,
+                        bRegVar,
                         0,
                         0,
                         0,
@@ -14620,6 +15170,43 @@ void C23fHoistCallExpr(
                 trampBuf,
                 outBuf,
             );
+
+            if (paramHead == u32.MaxValue && C23fStDynTabCount(st) > 0) {
+                var dynHoistInf = C23fInferExprInfo(
+                    decls,
+                    params,
+                    members,
+                    args,
+                    arms,
+                    exprs,
+                    typeNodes,
+                    consts,
+                    aliases,
+                    monoSpecs,
+                    vars,
+                    hoisted,
+                    tenv,
+                    st,
+                    calE2.BaseExpr,
+                    text,
+                );
+
+                if (C23fIsDynTypeNode(typeNodes, dynHoistInf.TypeSlot)) {
+                    str dpStr = text.Get(C23fDynProtoSym(typeNodes, dynHoistInf.TypeSlot));
+                    str dbStr = text.Get(C23fDynBrandSym(typeNodes, dynHoistInf.TypeSlot));
+                    paramHead = C23fFindDynMethodUserParamFirst(
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        st,
+                        text,
+                        dpStr,
+                        dbStr,
+                        text.Get(calE2.FieldName),
+                    );
+                }
+            }
         }
     }
 
@@ -16856,6 +17443,110 @@ void C23fEmitBinaryExpr(
         return;
     }
 
+    if (C23fStDynTabCount(st) > 0 && (opKind == TokenKind.EqEq || opKind == TokenKind.NotEq)) {
+        var dlInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            lhsExpr,
+            text,
+        );
+
+        var drInf = C23fInferExprInfo(
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            exprs,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            vars,
+            hoisted,
+            tenv,
+            st,
+            rhsExpr,
+            text,
+        );
+
+        if (
+            C23fIsDynTypeNode(typeNodes, dlInf.TypeSlot)
+            || C23fIsDynTypeNode(typeNodes, drInf.TypeSlot)
+        ) {
+            if (opKind == TokenKind.NotEq) {
+                C23hPushStr(outBuf, "(!dk_dyn_handle_eq(");
+            } else {
+                C23hPushStr(outBuf, "dk_dyn_handle_eq(");
+            }
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                lhsExpr,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, ", ");
+            C23fEmitExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                rhsExpr,
+                text,
+                outBuf,
+            );
+
+            if (opKind == TokenKind.NotEq) {
+                C23hPushStr(outBuf, "))");
+            } else {
+                C23hPushByte(outBuf, 41);
+            }
+            return;
+        }
+    }
+
     bool isArith = (opKind == TokenKind.Plus || opKind == TokenKind.Minus || opKind == TokenKind.Star || opKind == TokenKind.Slash || opKind == TokenKind.Percent || opKind == TokenKind.Shl || opKind == TokenKind.Shr);
 
     bool isWrapSat = (opKind == TokenKind.WrapAdd || opKind == TokenKind.WrapSub || opKind == TokenKind.WrapMul || opKind == TokenKind.SatAdd || opKind == TokenKind.SatSub || opKind == TokenKind.SatMul);
@@ -18733,10 +19424,9 @@ void C23fEmitRegionMethodCall(
     }
     u32 implSlot = C23fFindImplFnSlot(decls, text, rName, method);
     if (implSlot != u32.MaxValue) {
-        C23hPushStr(outBuf, "dk_");
-        C23hPushStr(outBuf, rName);
-        C23hPushByte(outBuf, 95);
-        C23hPushStr(outBuf, method);
+        using var impFnNameBuf = Arena.Scratch(256);
+        C23fEmitFnNameBuf(decls, st, implSlot, text, impFnNameBuf);
+        C23hPushStr(outBuf, impFnNameBuf.AsStr());
         C23hPushByte(outBuf, 40);
         C23fEmitVarPtr(vars, text, vSlot, outBuf);
         if (argFirst != u32.MaxValue) {
@@ -18781,6 +19471,115 @@ void C23fEmitRegionMethodCall(
     C23hPushStr(outBuf, "0");
 }
 
+void C23fEmitDynPackExpr(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hReachCols reachCols,
+    in C23hMonoSpecs monoSpecs,
+    in C23hProvenElide provenElide,
+    in C23fVars vars,
+    in C23fHoisted hoisted,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 dynTypeSlot,
+    u32 argFirst,
+    Text text,
+    Arena outBuf,
+) {
+    u32 regArg = GetArgExprAt(args, argFirst, 0);
+    u32 idArg = GetArgExprAt(args, argFirst, 1);
+    var regInf = C23fInferExprInfo(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        regArg,
+        text,
+    );
+
+    str regName = text.Get(regInf.RegionName);
+    if (StrLen(regName) == 0 && regInf.DkType != 0) {
+        regName = text.Get(regInf.DkType);
+    }
+    TextId nsSym = C23fStNsSym(st);
+    u32 tId = u32.MaxValue;
+    if (C23fIsDynTypeNode(typeNodes, dynTypeSlot)) {
+        str pStr = text.Get(C23fDynProtoSym(typeNodes, dynTypeSlot));
+        str bStr = text.Get(C23fDynBrandSym(typeNodes, dynTypeSlot));
+        tId = C23fFindDynTableId(st, text, pStr, bStr);
+    }
+    u16 implTag = 0;
+    u16 brandId = 0;
+    u32 iCnt = C23fStDynImplCount(st);
+    u32 ii = 0;
+    while (ii < iCnt) {
+        if (st.TryGetAt(ii, out var row)) {
+            bool tabOk = (tId == u32.MaxValue || row.DynImplTableId == tId);
+            if (
+                tabOk
+                && C23fNamesMatchStripped(text, nsSym, text.Get(row.DynImplRegName), regName)
+            ) {
+                implTag = row.DynImplTag;
+                tId = row.DynImplTableId;
+                break;
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    if (tId != u32.MaxValue && tId < C23fStDynTabCount(st)) {
+        if (st.TryGetAt(tId, out var trow)) {
+            brandId = trow.DynBrandId;
+        }
+    }
+    C23hPushStr(outBuf, "(DkDynHandle){ .slot_id = (uint32_t)(");
+    C23fEmitExpr(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        exprs,
+        attrs,
+        typeNodes,
+        consts,
+        aliases,
+        reachCols,
+        monoSpecs,
+        provenElide,
+        vars,
+        hoisted,
+        tenv,
+        st,
+        idArg,
+        text,
+        outBuf,
+    );
+
+    C23hPushStr(outBuf, "), .tag = ");
+    C23hPushU64(outBuf, implTag.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u, .brand_id = ");
+    C23hPushU64(outBuf, brandId.ProvenTo<u64>());
+    C23hPushStr(outBuf, "u }");
+}
+
 void C23fEmitCallExpr(
     in Decls decls,
     in Params params,
@@ -18812,6 +19611,143 @@ void C23fEmitCallExpr(
     }
     if (ce.Tag == ExprsTag.Field) {
         str method = text.Get(ce.FieldName);
+
+        // Bounded slab-backed `Dyn<Proto, @G>` static-`switch` method dispatch
+        if (C23fStDynTabCount(st) > 0) {
+            var dynBaseInf = C23fInferExprInfo(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                ce.BaseExpr,
+                text,
+            );
+
+            if (C23fIsDynTypeNode(typeNodes, dynBaseInf.TypeSlot)) {
+                str pStr = text.Get(C23fDynProtoSym(typeNodes, dynBaseInf.TypeSlot));
+                str bStr = text.Get(C23fDynBrandSym(typeNodes, dynBaseInf.TypeSlot));
+                u32 tId = C23fFindDynTableId(st, text, pStr, bStr);
+                if (tId != u32.MaxValue) {
+                    C23hPushStr(outBuf, "dk_dyn_dispatch_");
+                    C23hPushU64(outBuf, tId.ProvenTo<u64>());
+                    C23hPushByte(outBuf, 95);
+                    C23hPushStr(outBuf, method);
+                    C23hPushStr(outBuf, "((");
+                    C23fEmitExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        ce.BaseExpr,
+                        text,
+                        outBuf,
+                    );
+
+                    C23hPushByte(outBuf, 41);
+
+                    // Wire live backing region variables from caller scope (zero global state)
+                    u32 iCnt = C23fStDynImplCount(st);
+                    u32 ii = 0;
+                    while (ii < iCnt) {
+                        if (st.TryGetAt(ii, out var irow)) {
+                            if (
+                                irow.DynImplTableId == tId
+                                && StrEq(text.Get(irow.DynImplMethodName), method)
+                            ) {
+                                C23hPushStr(outBuf, ", ");
+                                u32 rvSlot = C23fFindActiveRegionVarByName(
+                                    vars,
+                                    st,
+                                    text,
+                                    text.Get(irow.DynImplRegName),
+                                );
+
+                                if (rvSlot != u32.MaxValue) {
+                                    C23fEmitVarPtr(vars, text, rvSlot, outBuf);
+                                } else {
+                                    C23hPushStr(outBuf, "NULL");
+                                }
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+
+                    // Forward user call arguments using full parameter-mode adaptation
+                    u32 dynUserParamFirst = C23fFindDynMethodUserParamFirst(
+                        decls,
+                        params,
+                        members,
+                        typeNodes,
+                        st,
+                        text,
+                        pStr,
+                        bStr,
+                        method,
+                    );
+
+                    bool hasDynUserArgs = argFirst != u32.MaxValue;
+                    if (!hasDynUserArgs && dynUserParamFirst != u32.MaxValue) {
+                        if (params.TryGetAt(dynUserParamFirst, out var dp0)) {
+                            if (dp0.DefaultExpr != u32.MaxValue) {
+                                hasDynUserArgs = true;
+                            }
+                        }
+                    }
+                    if (hasDynUserArgs) {
+                        C23hPushStr(outBuf, ", ");
+                        C23fEmitUserFnCallArgs(
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            consts,
+                            aliases,
+                            reachCols,
+                            monoSpecs,
+                            provenElide,
+                            vars,
+                            hoisted,
+                            tenv,
+                            st,
+                            dynUserParamFirst,
+                            argFirst,
+                            text,
+                            outBuf,
+                        );
+                    }
+
+                    C23hPushByte(outBuf, 41);
+                    return;
+                }
+            }
+        }
 
         // String literal `.AsBytes()`
         if (StrEq(method, "AsBytes") && argCount == 0) {
@@ -20206,6 +21142,40 @@ void C23fEmitCallExpr(
 
     if (ce.Tag == ExprsTag.Ident) {
         str fnStr = text.Get(ce.Sym);
+        if (StrEq(fnStr, "DynPack") && argCount == 2) {
+            u32 dynTySlot = u32.MaxValue;
+            if (exprs.TryGetAt(callExprSlot, out var cNode)) {
+                dynTySlot = cNode.TypeSlot;
+            }
+            if (dynTySlot == u32.MaxValue) {
+                dynTySlot = ce.TypeSlot;
+            }
+            C23fEmitDynPackExpr(
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                exprs,
+                attrs,
+                typeNodes,
+                consts,
+                aliases,
+                reachCols,
+                monoSpecs,
+                provenElide,
+                vars,
+                hoisted,
+                tenv,
+                st,
+                dynTySlot,
+                argFirst,
+                text,
+                outBuf,
+            );
+
+            return;
+        }
         if ((StrEq(fnStr, "Print") || StrEq(fnStr, "PrintLn")) && argCount == 1) {
             C23fEmitPrintArg(
                 decls,
@@ -22739,6 +23709,52 @@ void C23fEmitExprAs(
 ) {
     TextId subExp = C23fSubstSym(tenv, expectedDkTy);
     str expStr = text.Get(subExp);
+    if (C23fIsDynTypeNode(typeNodes, expectedTySlot) && exprSlot != u32.MaxValue) {
+        if (exprs.TryGetAt(exprSlot, out var de)) {
+            if (de.Tag == ExprsTag.Call && de.ArgCount == 2) {
+                bool isDynPack = false;
+                u32 packSlot = de.TypeSlot;
+                if (exprs.TryGetAt(de.CalleeExpr, out var dce)) {
+                    if (dce.Tag == ExprsTag.Ident && StrEq(text.Get(dce.Sym), "DynPack")) {
+                        isDynPack = true;
+                        if (packSlot == u32.MaxValue) {
+                            packSlot = dce.TypeSlot;
+                        }
+                    }
+                }
+                if (isDynPack) {
+                    if (packSlot == u32.MaxValue) {
+                        packSlot = expectedTySlot;
+                    }
+                    C23fEmitDynPackExpr(
+                        decls,
+                        params,
+                        members,
+                        args,
+                        arms,
+                        exprs,
+                        attrs,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        reachCols,
+                        monoSpecs,
+                        provenElide,
+                        vars,
+                        hoisted,
+                        tenv,
+                        st,
+                        packSlot,
+                        de.ArgFirst,
+                        text,
+                        outBuf,
+                    );
+
+                    return;
+                }
+            }
+        }
+    }
     bool expIsOpt = (C23fTypeNodeIsOpt(typeNodes, aliases, text, expectedTySlot) || C23fStrIsOptId(aliases, text, expStr) || C23fStrIsOptNonId(aliases, text, expStr));
     bool expIsOptId = (C23fTypeNodeIsOptId(typeNodes, aliases, text, expectedTySlot) || C23fStrIsOptId(aliases, text, expStr));
 
@@ -24005,6 +25021,10 @@ void C23fEmitVarDeclStmt(
                 needsFree = 1;
                 vRegName = C23fOwnedRegionCName(typeNodes, consts, aliases, tenv, uTySlot, text);
                 vRegVar = s.VarName;
+            } else if (vtn.Kind == 15) {
+                vKind = 1;
+                vRegName = C23fDynProtoSym(typeNodes, uTySlot);
+                vRegVar = C23fDynBrandSym(typeNodes, uTySlot);
             } else if (vtn.Kind == 4 && vtn.ArgFirst != u32.MaxValue) {
                 str bS = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(vtn.Name)));
                 u32 sDecl = C23fFindDeclByKindAndName(decls, text, DeclsTag.StructDecl, bS);
@@ -25452,6 +26472,7 @@ void C23fEmitIfStmt(
             u32 thenDepth2 = AddU32(depth, 1);
             if (ip.BindVar != 0 && !StrEq(text.Get(ip.BindVar), "_")) {
                 TextId bDkTy = scrInf.DkType;
+                u32 bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, ip.PatKind);
                 if (ip.PatKind == 2) {
                     bDkTy = scrInf.ErrType;
                 } else if (ip.PatKind == 3) {
@@ -25466,6 +26487,10 @@ void C23fEmitIfStmt(
                     if (scrIsOptId && ip.PatKind == 3) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
+                        u32 emitTySlot = u32.MaxValue;
+                        if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                            emitTySlot = bTySlot;
+                        }
                         C23fEmitCTypeSpec(
                             decls,
                             typeNodes,
@@ -25473,7 +26498,7 @@ void C23fEmitIfStmt(
                             aliases,
                             monoSpecs,
                             tenv,
-                            u32.MaxValue,
+                            emitTySlot,
                             bDkTy,
                             text,
                             outBuf,
@@ -25493,14 +26518,20 @@ void C23fEmitIfStmt(
                     } else {
                         C23hEmitLn(outBuf, ".val;");
                     }
+                    TextId bRegName = scrInf.RegionName;
+                    TextId bRegVar = scrInf.RegionVar;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        bRegName = C23fDynProtoSym(typeNodes, bTySlot);
+                        bRegVar = C23fDynBrandSym(typeNodes, bTySlot);
+                    }
                     C23fPushVarFull(
                         vars,
                         ip.BindVar,
                         1,
                         bDkTy,
-                        u32.MaxValue,
-                        scrInf.RegionName,
-                        scrInf.RegionVar,
+                        bTySlot,
+                        bRegName,
+                        bRegVar,
                         0,
                         0,
                         0,
@@ -25939,10 +26970,15 @@ void C23fEmitSwitchStmt(
             u32 armDepth = AddU32(depth, 1);
             if (arm.BindVar != 0 && !StrEq(text.Get(arm.BindVar), "_")) {
                 TextId bTy = scrInf.DkType;
-                if (arm.PatKind == 3) {
+                u32 bTySlot = u32.MaxValue;
+                if (arm.PatKind == 2) {
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 1);
+                } else if (arm.PatKind == 3) {
                     bTy = scrInf.ErrType;
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 2);
                 } else if (arm.PatKind == 4) {
                     bTy = C23fUnwrapOptTypeSym(aliases, text, scrInf.DkType);
+                    bTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, scrInf.TypeSlot, 3);
                 }
                 if (bTy == 0) {
                     bTy = text.Intern("u64");
@@ -25953,6 +26989,10 @@ void C23fEmitSwitchStmt(
                     if (scrIsOptId && arm.PatKind == 4) {
                         C23hPushStr(outBuf, "DkId ");
                     } else {
+                        u32 emitTySlot = u32.MaxValue;
+                        if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                            emitTySlot = bTySlot;
+                        }
                         C23fEmitCTypeSpec(
                             decls,
                             typeNodes,
@@ -25960,7 +27000,7 @@ void C23fEmitSwitchStmt(
                             aliases,
                             monoSpecs,
                             tenv,
-                            u32.MaxValue,
+                            emitTySlot,
                             bTy,
                             text,
                             outBuf,
@@ -25980,14 +27020,20 @@ void C23fEmitSwitchStmt(
                     } else {
                         C23hEmitLn(outBuf, ".val;");
                     }
+                    TextId bRegName = scrInf.RegionName;
+                    TextId bRegVar = scrInf.RegionVar;
+                    if (C23fIsDynTypeNode(typeNodes, bTySlot)) {
+                        bRegName = C23fDynProtoSym(typeNodes, bTySlot);
+                        bRegVar = C23fDynBrandSym(typeNodes, bTySlot);
+                    }
                     C23fPushVarFull(
                         vars,
                         arm.BindVar,
                         1,
                         bTy,
-                        u32.MaxValue,
-                        scrInf.RegionName,
-                        scrInf.RegionVar,
+                        bTySlot,
+                        bRegName,
+                        bRegVar,
                         0,
                         0,
                         0,
@@ -26870,6 +27916,7 @@ void C23fEmitWithStmt(
     }
     u32 bodyDepth2 = AddU32(depth, 1);
     TextId innerTy = C23fUnwrapOptTypeSym(aliases, text, optInf.DkType);
+    u32 innerTySlot = C23fUnwrapOptOrResTypeSlot(typeNodes, optInf.TypeSlot, 3);
     if (innerTy == 0) {
         innerTy = text.Intern("u64");
     }
@@ -26878,6 +27925,10 @@ void C23fEmitWithStmt(
     if (isOptId) {
         C23hPushStr(outBuf, "DkId ");
     } else {
+        u32 emitInSlot = u32.MaxValue;
+        if (C23fIsDynTypeNode(typeNodes, innerTySlot)) {
+            emitInSlot = innerTySlot;
+        }
         C23fEmitCTypeSpec(
             decls,
             typeNodes,
@@ -26885,7 +27936,7 @@ void C23fEmitWithStmt(
             aliases,
             monoSpecs,
             tenv,
-            u32.MaxValue,
+            emitInSlot,
             innerTy,
             text,
             outBuf,
@@ -26901,14 +27952,20 @@ void C23fEmitWithStmt(
     } else {
         C23hEmitLn(outBuf, ".val;");
     }
+    TextId wRegName = optInf.RegionName;
+    TextId wRegVar = optInf.RegionVar;
+    if (C23fIsDynTypeNode(typeNodes, innerTySlot)) {
+        wRegName = C23fDynProtoSym(typeNodes, innerTySlot);
+        wRegVar = C23fDynBrandSym(typeNodes, innerTySlot);
+    }
     C23fPushVarFull(
         vars,
         s.LoopVar,
         1,
         innerTy,
-        u32.MaxValue,
-        optInf.RegionName,
-        optInf.RegionVar,
+        innerTySlot,
+        wRegName,
+        wRegVar,
         0,
         0,
         0,
@@ -29260,6 +30317,36 @@ void C23fEmitParamAndBind(
         }
     }
 
+    // 2b. Bounded slab-backed `Dyn<Proto, @G>` value parameter (8-byte `DkDynHandle`)
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var dtn)) {
+            if (dtn.Kind == 15) {
+                C23hPushStr(outBuf, "DkDynHandle ");
+                C23hPushStr(outBuf, pName);
+                if (doBind) {
+                    C23fPushVarFull(
+                        vars,
+                        p.Name,
+                        1,
+                        subTySym,
+                        p.TypeSlot,
+                        C23fDynProtoSym(typeNodes, uSlot),
+                        C23fDynBrandSym(typeNodes, uSlot),
+                        0,
+                        isCFlag,
+                        0,
+                        0,
+                        u32.MaxValue,
+                        u32.MaxValue,
+                        0,
+                    );
+                }
+
+                return;
+            }
+        }
+    }
+
     // 3. Declared region parameter (concrete, qualified, generic, or `where P : has Schema`)
     TextId cleanReg = C23fStripName(text, C23fStNsSym(st), tyStr);
     u32 rDeclSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(cleanReg));
@@ -29520,11 +30607,20 @@ void C23fEmitFnSignature(
     // Method `implement` receiver (`self` -> region ptr)
     if (d.Tag == DeclsTag.FnDecl && d.ImplTarget != 0) {
         str tStr = text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplTarget)));
-        C23hPushStr(outBuf, "DkRegion * restrict self");
+        bool selfIsConst = C23fStIsReadOnlyDynImplFn(st, declSlot);
+        if (selfIsConst) {
+            C23hPushStr(outBuf, "const DkRegion * restrict self");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * restrict self");
+        }
         if (doBind) {
             u32 rS = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, tStr);
             TextId selfSym = text.Intern("self");
             TextId tSym = text.Intern(tStr);
+            u32 selfConstFlag = 0;
+            if (selfIsConst) {
+                selfConstFlag = 1;
+            }
             C23fPushVarFull(
                 vars,
                 selfSym,
@@ -29534,7 +30630,7 @@ void C23fEmitFnSignature(
                 tSym,
                 selfSym,
                 1,
-                0,
+                selfConstFlag,
                 0,
                 0,
                 rS,
@@ -30250,6 +31346,2028 @@ bool C23fIsDeclLive(in DeffReachable reachable, u32 declSlot, bool enablePrune) 
     return true;
 }
 
+bool C23fIsDeclLiveOrDyn(
+    in DeffReachable reachable,
+    in BcastDynImpls dynImpls,
+    u32 declSlot,
+    bool enablePrune,
+) {
+    if (C23fIsDeclLive(reachable, declSlot, enablePrune)) {
+        return true;
+    }
+    u32 i = 0;
+    while (i < dynImpls.LiveCount) {
+        if (dynImpls.TryGetAt(i, out var imp)) {
+            if (imp.TargetDeclSlot == declSlot) {
+                return true;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+void C23fEmitDynRuntimePreamble(Arena outBuf) {
+    C23hEmitLn(outBuf, "#ifndef DK_DYN_HANDLE_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_DYN_HANDLE_DEFINED");
+    C23hEmitLn(outBuf, "typedef struct DkDynHandle {");
+    C23hEmitLn(outBuf, "    uint32_t slot_id;");
+    C23hEmitLn(outBuf, "    uint16_t tag;");
+    C23hEmitLn(outBuf, "    uint16_t brand_id;");
+    C23hEmitLn(outBuf, "} DkDynHandle;");
+    C23hEmitLn(
+        outBuf,
+        "_Static_assert(sizeof(DkDynHandle) == 8u, \"DkDynHandle must be 8 bytes\");",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "DK_MAYBE_UNUSED static inline bool dk_dyn_handle_eq(DkDynHandle a, DkDynHandle b) {",
+    );
+
+    C23hEmitLn(
+        outBuf,
+        "    return a.slot_id == b.slot_id && a.tag == b.tag && a.brand_id == b.brand_id;",
+    );
+
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_OPT_DkDynHandle_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_OPT_DkDynHandle_DEFINED");
+    C23hEmitLn(outBuf, "typedef struct DkOpt_DkDynHandle {");
+    C23hEmitLn(outBuf, "    bool is_some;");
+    C23hEmitLn(outBuf, "    DkDynHandle val;");
+    C23hEmitLn(outBuf, "} DkOpt_DkDynHandle;");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "#ifndef DK_TRAP_DEFINED");
+    C23hEmitLn(outBuf, "#define DK_TRAP_DEFINED");
+    C23hEmitLn(outBuf, "#if defined(_MSC_VER)");
+    C23hEmitLn(outBuf, "__declspec(noreturn)");
+    C23hEmitLn(outBuf, "#elif defined(__GNUC__) || defined(__clang__)");
+    C23hEmitLn(outBuf, "__attribute__((noreturn))");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "DK_MAYBE_UNUSED static inline void dk_trap(const char *msg) {");
+    C23hEmitLn(outBuf, "    fprintf(stderr, \"DEKKER TRAP: %s\\n\", msg);");
+    C23hEmitLn(outBuf, "    abort();");
+    C23hEmitLn(outBuf, "}");
+    C23hEmitLn(outBuf, "#endif");
+    C23hEmitLn(outBuf, "");
+}
+
+C23fSelfTrack C23fEmptySelfTrack() {
+    return C23fSelfTrack {
+        Alias0 = 0,
+        Alias1 = 0,
+        Alias2 = 0,
+        Alias3 = 0,
+        Row0 = 0,
+        Row1 = 0,
+        Row2 = 0,
+        Row3 = 0,
+        Row4 = 0,
+        Row5 = 0,
+        Row6 = 0,
+        Row7 = 0,
+        Overflowed = 0,
+    };
+}
+
+bool C23fSelfTrackIsAlias(C23fSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (StrEq(text.Get(sym), "self")) {
+        return true;
+    }
+    return sym == tr.Alias0 || sym == tr.Alias1 || sym == tr.Alias2 || sym == tr.Alias3;
+}
+
+bool C23fSelfTrackIsRow(C23fSelfTrack tr, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (sym == tr.Row0 || sym == tr.Row1 || sym == tr.Row2 || sym == tr.Row3) {
+        return true;
+    }
+    return sym == tr.Row4 || sym == tr.Row5 || sym == tr.Row6 || sym == tr.Row7;
+}
+
+bool C23fSelfTrackIsSelfOrRow(C23fSelfTrack tr, in Text text, TextId sym) {
+    return C23fSelfTrackIsAlias(tr, text, sym) || C23fSelfTrackIsRow(tr, sym);
+}
+
+C23fSelfTrack C23fSelfTrackAddAlias(C23fSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0 || C23fSelfTrackIsAlias(tr, text, sym)) {
+        return tr;
+    }
+    C23fSelfTrack res = tr;
+    if (res.Alias0 == 0) {
+        res.Alias0 = sym;
+    } else if (res.Alias1 == 0) {
+        res.Alias1 = sym;
+    } else if (res.Alias2 == 0) {
+        res.Alias2 = sym;
+    } else if (res.Alias3 == 0) {
+        res.Alias3 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+C23fSelfTrack C23fSelfTrackAddRow(C23fSelfTrack tr, TextId sym) {
+    if (sym == 0 || C23fSelfTrackIsRow(tr, sym)) {
+        return tr;
+    }
+    C23fSelfTrack res = tr;
+    if (res.Row0 == 0) {
+        res.Row0 = sym;
+    } else if (res.Row1 == 0) {
+        res.Row1 = sym;
+    } else if (res.Row2 == 0) {
+        res.Row2 = sym;
+    } else if (res.Row3 == 0) {
+        res.Row3 = sym;
+    } else if (res.Row4 == 0) {
+        res.Row4 = sym;
+    } else if (res.Row5 == 0) {
+        res.Row5 = sym;
+    } else if (res.Row6 == 0) {
+        res.Row6 = sym;
+    } else if (res.Row7 == 0) {
+        res.Row7 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+bool C23fIsReadOnlyRegionMethod(str m) {
+    if (
+        StrEq(m, "TryGet")
+        || StrEq(m, "TryGetAt")
+        || StrEq(m, "TryGetSlot")
+        || StrEq(m, "Get")
+        || StrEq(m, "GetAt")
+        || StrEq(m, "Contains")
+        || StrEq(m, "IsAlive")
+        || StrEq(m, "IsValid")
+        || StrEq(m, "LiveCount")
+    ) {
+        return true;
+    }
+    return StrEq(m, "Capacity") || StrEq(m, "Count") || StrEq(m, "Len") || StrEq(m, "IsEmpty") || StrEq(m, "ReadOnlyColumnSpan") || StrEq(m, "ColumnReadOnlySpan") || StrEq(m, "Sum") || StrEq(m, "Find");
+}
+
+bool C23fExprIsSelfAlias(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return C23fSelfTrackIsAlias(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23fExprIsSelfOrRowVar(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return C23fSelfTrackIsSelfOrRow(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool C23fExprRootIsSelfOrRow(
+    in Exprs exprs,
+    in Text text,
+    C23fSelfTrack tr,
+    u32 exprSlot,
+    bool includeRows,
+) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            if (C23fSelfTrackIsAlias(tr, text, e.Sym)) {
+                return true;
+            }
+            if (includeRows && C23fSelfTrackIsRow(tr, e.Sym)) {
+                return true;
+            }
+            return false;
+        }
+        if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+            cur = e.BaseExpr;
+        } else if (e.Tag == ExprsTag.IndexExpr) {
+            cur = e.LhsExpr;
+        } else if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+        } else if (e.Tag == ExprsTag.Call) {
+            u32 nextCur = u32.MaxValue;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    nextCur = ce.BaseExpr;
+                }
+            }
+            cur = nextCur;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return cur != u32.MaxValue;
+}
+
+bool C23fExprYieldsSelfRow(in Exprs exprs, in Text text, C23fSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return C23fSelfTrackIsRow(tr, e.Sym);
+        }
+        if (e.Tag == ExprsTag.IndexExpr) {
+            return C23fExprRootIsSelfOrRow(exprs, text, tr, e.LhsExpr, true);
+        }
+        if (e.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        StrEq(m, "Get")
+                        || StrEq(m, "GetAt")
+                        || StrEq(m, "TryGet")
+                        || StrEq(m, "TryGetAt")
+                        || StrEq(m, "TryGetSlot")
+                        || StrEq(m, "TryGetMut")
+                    ) {
+                        return C23fExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+bool C23fHelperParamIsIn(
+    in Decls decls,
+    in Params params,
+    Text text,
+    TextId calleeSym,
+    u32 argIdx,
+) {
+    if (calleeSym == 0) {
+        return false;
+    }
+    str rawName = text.Get(calleeSym);
+    if (StrEq(rawName, "DynPack")) {
+        return true;
+    }
+    using var baseBuf = Arena.Scratch(256);
+    C23hStripLastDotSegment(rawName, baseBuf);
+    str baseName = baseBuf.AsStr();
+    u32 fnSlot = u32.MaxValue;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.ImplTarget == 0
+                && (StrEq(text.Get(d.Name), rawName) || StrEq(text.Get(d.Name), baseName))
+            ) {
+                fnSlot = i;
+                break;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    if (fnSlot == u32.MaxValue) {
+        return false;
+    }
+    u32 pCur = u32.MaxValue;
+    if (decls.TryGetAt(fnSlot, out var fd)) {
+        if (fd.Tag == DeclsTag.FnDecl) {
+            pCur = fd.ParamFirst;
+        }
+    }
+    u32 idx = 0;
+    while (pCur != u32.MaxValue && idx < 64) {
+        if (!params.TryGetAt(pCur, out var p)) {
+            return false;
+        }
+        if (idx == argIdx) {
+            return p.IsIn == 1 || p.ParamMode == 1;
+        }
+        pCur = p.NextParam;
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+C23fSelfTrack C23fCollectSelfTrackExpr(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    C23fSelfTrack tr,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return tr;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        C23fSelfTrack ov = tr;
+        ov.Overflowed = 1;
+        return ov;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return tr;
+    }
+    C23fSelfTrack res = tr;
+    u32 childA = u32.MaxValue;
+    u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 armHead = u32.MaxValue;
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            bool isSelfTryGet = false;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        (StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "TryGetSlot") || StrEq(m, "TryGetMut"))
+                        && C23fExprRootIsSelfOrRow(exprs, text, res, ce.BaseExpr, true)
+                    ) {
+                        isSelfTryGet = true;
+                    }
+                }
+            }
+            childA = e.CalleeExpr;
+            u32 curA = e.ArgFirst;
+            u32 steps = 0;
+            while (curA != u32.MaxValue && steps < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (isSelfTryGet && al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                        if (ae.Tag == ExprsTag.OutVar && ae.Sym != 0) {
+                            res = C23fSelfTrackAddRow(res, ae.Sym);
+                        }
+                    }
+                }
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    al.ExprSlot,
+                    nextD,
+                );
+
+                curA = al.NextArg;
+                steps = AddU32(steps, 1);
+            }
+            if (curA != u32.MaxValue) {
+                res.Overflowed = 1;
+            }
+        }
+        case ExprsTag.Unary: {
+            childA = e.RhsExpr;
+        }
+        case ExprsTag.Binary: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.Field: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.OptField: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.IndexExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.BitSliceExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+            childC = e.InnerExpr;
+        }
+        case ExprsTag.OkVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.ErrVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.TryOp: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.MoveExpr: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.NumericConversion: {
+            childA = e.ConversionSource;
+        }
+        case ExprsTag.IsPat: {
+            childA = e.ScrutineeExpr;
+        }
+        case ExprsTag.StructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.AnonStructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.InterpStr: {
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.MorphExpr: {
+            childA = e.BaseExpr;
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.SwitchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.MatchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.LambdaExpr: {
+            if ((e.ExprFlags & 1) != 0) {
+                res = C23fCollectSelfTrackStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    e.InnerExpr,
+                    nextD,
+                );
+            } else {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    e.InnerExpr,
+                    nextD,
+                );
+            }
+        }
+        case ExprsTag.Query: {
+            childA = e.SourceExpr;
+            childB = e.WhereBody;
+            childC = e.AggBody;
+            childD = e.JoinPred;
+            if (C23fExprRootIsSelfOrRow(exprs, text, res, e.SourceExpr, true)) {
+                if (e.WhereParam != 0) {
+                    res = C23fSelfTrackAddRow(res, e.WhereParam);
+                }
+                if (e.AggParam != 0) {
+                    res = C23fSelfTrackAddRow(res, e.AggParam);
+                }
+            }
+        }
+        default: {
+        }
+    }
+
+    if (childA != u32.MaxValue) {
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childA, nextD);
+    }
+    if (childB != u32.MaxValue) {
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childB, nextD);
+    }
+    if (childC != u32.MaxValue) {
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childC, nextD);
+    }
+    if (childD != u32.MaxValue) {
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childD, nextD);
+    }
+    u32 curF = argHead;
+    u32 fSteps = 0;
+    while (curF != u32.MaxValue && fSteps < 64) {
+        if (!args.TryGetAt(curF, out var fl)) {
+            break;
+        }
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, fl.ExprSlot, nextD);
+        curF = fl.NextArg;
+        fSteps = AddU32(fSteps, 1);
+    }
+    if (curF != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    u32 curArm = armHead;
+    u32 aSteps = 0;
+    while (curArm != u32.MaxValue && aSteps < 64) {
+        if (!arms.TryGetAt(curArm, out var arm)) {
+            break;
+        }
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.PatExpr, nextD);
+        res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.BodyFirst, nextD);
+        curArm = arm.NextArm;
+        aSteps = AddU32(aSteps, 1);
+    }
+    if (curArm != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+C23fSelfTrack C23fCollectSelfTrackStmts(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    C23fSelfTrack tr,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (firstStmt == u32.MaxValue) {
+        return tr;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        C23fSelfTrack ov = tr;
+        ov.Overflowed = 1;
+        return ov;
+    }
+    C23fSelfTrack res = tr;
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    u32 nextD = AddU32(depth, 1);
+    while (cur != u32.MaxValue && steps < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        u32 exA = u32.MaxValue;
+        u32 exB = u32.MaxValue;
+        u32 stA = u32.MaxValue;
+        u32 stB = u32.MaxValue;
+        u32 stC = u32.MaxValue;
+        u32 armHead = u32.MaxValue;
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.VarName != 0 && s.InitExpr != u32.MaxValue) {
+                    if (C23fExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddAlias(res, text, s.VarName);
+                    } else if (C23fExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddRow(res, s.VarName);
+                    }
+                }
+            }
+            case StmtsTag.Assign: {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.TargetExpr,
+                    nextD,
+                );
+
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.ValueExpr,
+                    nextD,
+                );
+
+                if (s.TargetExpr != u32.MaxValue && s.ValueExpr != u32.MaxValue) {
+                    if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                        if (te.Tag == ExprsTag.Ident && te.Sym != 0) {
+                            if (C23fExprIsSelfAlias(exprs, text, res, s.ValueExpr)) {
+                                res = C23fSelfTrackAddAlias(res, text, te.Sym);
+                            } else if (C23fExprYieldsSelfRow(exprs, text, res, s.ValueExpr)) {
+                                res = C23fSelfTrackAddRow(res, te.Sym);
+                            }
+                        }
+                    }
+                }
+            }
+            case StmtsTag.ExprStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.CheckStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.ReturnStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.FailStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.IfStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhenStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhileStmt: {
+                exA = s.CondExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.ForStmt: {
+                if (s.InitStmt != u32.MaxValue) {
+                    res = C23fCollectSelfTrackStmts(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        res,
+                        s.InitStmt,
+                        nextD,
+                    );
+                }
+
+                exA = s.CondExpr;
+                stA = s.StepStmt;
+                stB = s.BodyFirst;
+            }
+            case StmtsTag.ForeachStmt: {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.RegionExpr,
+                    nextD,
+                );
+
+                if (
+                    s.LoopVar != 0
+                    && C23fExprRootIsSelfOrRow(exprs, text, res, s.RegionExpr, true)
+                ) {
+                    res = C23fSelfTrackAddRow(res, s.LoopVar);
+                }
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.RangeForStmt: {
+                exA = s.CondExpr;
+                exB = s.ValueExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.WithStmt: {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.LoopVar != 0 && s.InitExpr != u32.MaxValue) {
+                    if (C23fExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddAlias(res, text, s.LoopVar);
+                    } else if (C23fExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddRow(res, s.LoopVar);
+                    }
+                }
+                stA = s.BodyFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.MustElseStmt: {
+                res = C23fCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.LoopVar != 0 && s.InitExpr != u32.MaxValue) {
+                    if (C23fExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddAlias(res, text, s.LoopVar);
+                    } else if (C23fExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = C23fSelfTrackAddRow(res, s.LoopVar);
+                    }
+                }
+                stA = s.ElseFirst;
+            }
+            case StmtsTag.SwitchStmt: {
+                exA = s.ScrutineeExpr;
+                armHead = s.ArmFirst;
+            }
+            case StmtsTag.ParallelStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.DeferStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.SnapshotStmt: {
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.HandleStmt: {
+                exA = s.ExprSlot;
+                stA = s.BodyFirst;
+            }
+            default: {
+            }
+        }
+
+        if (exA != u32.MaxValue) {
+            res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, exA, nextD);
+        }
+        if (exB != u32.MaxValue) {
+            res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, exB, nextD);
+        }
+        if (stA != u32.MaxValue) {
+            res = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stA, nextD);
+        }
+        if (stB != u32.MaxValue) {
+            res = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stB, nextD);
+        }
+        if (stC != u32.MaxValue) {
+            res = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stC, nextD);
+        }
+        u32 curArm = armHead;
+        u32 aSteps = 0;
+        while (curArm != u32.MaxValue && aSteps < 64) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            res = C23fCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.PatExpr, nextD);
+
+            res = C23fCollectSelfTrackStmts(
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                res,
+                arm.BodyFirst,
+                nextD,
+            );
+
+            curArm = arm.NextArm;
+            aSteps = AddU32(aSteps, 1);
+        }
+        if (curArm != u32.MaxValue) {
+            res.Overflowed = 1;
+        }
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+    if (cur != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+bool C23fExprMutatesSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    C23fSelfTrack tr,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        return true;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    u32 childA = u32.MaxValue;
+    u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 armHead = u32.MaxValue;
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            TextId freeCalleeSym = 0;
+            bool isSelfTryGet = false;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Ident) {
+                    freeCalleeSym = ce.Sym;
+                } else if (ce.Tag == ExprsTag.Field) {
+                    if (C23fExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true)) {
+                        str mn = text.Get(ce.FieldName);
+                        if (!C23fIsReadOnlyRegionMethod(mn)) {
+                            return true;
+                        }
+                        if (
+                            StrEq(mn, "TryGet")
+                            || StrEq(mn, "TryGetAt")
+                            || StrEq(mn, "TryGetSlot")
+                        ) {
+                            isSelfTryGet = true;
+                        }
+                    }
+                }
+            }
+            childA = e.CalleeExpr;
+            u32 curA = e.ArgFirst;
+            u32 aIdx = 0;
+            while (curA != u32.MaxValue && aIdx < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                bool handledOutRow = false;
+                if (al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+                        if (oe.Tag == ExprsTag.OutVar) {
+                            if (isSelfTryGet) {
+                                handledOutRow = true;
+                            } else if (C23fSelfTrackIsSelfOrRow(tr, text, oe.Sym)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if (!handledOutRow) {
+                    if (
+                        al.ArgFlags == 1
+                        && C23fExprRootIsSelfOrRow(exprs, text, tr, al.ExprSlot, true)
+                    ) {
+                        return true;
+                    }
+                    if (C23fExprIsSelfOrRowVar(exprs, text, tr, al.ExprSlot)) {
+                        if (!C23fHelperParamIsIn(decls, params, text, freeCalleeSym, aIdx)) {
+                            return true;
+                        }
+                    }
+                    if (C23fExprMutatesSelf(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        tr,
+                        al.ExprSlot,
+                        nextD,
+                    )) {
+                        return true;
+                    }
+                }
+                curA = al.NextArg;
+                aIdx = AddU32(aIdx, 1);
+            }
+            if (curA != u32.MaxValue) {
+                return true;
+            }
+        }
+        case ExprsTag.Unary: {
+            childA = e.RhsExpr;
+        }
+        case ExprsTag.Binary: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.Field: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.OptField: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.IndexExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.BitSliceExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+            childC = e.InnerExpr;
+        }
+        case ExprsTag.OkVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.ErrVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.TryOp: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.MoveExpr: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.NumericConversion: {
+            childA = e.ConversionSource;
+        }
+        case ExprsTag.IsPat: {
+            childA = e.ScrutineeExpr;
+        }
+        case ExprsTag.StructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.AnonStructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.InterpStr: {
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.MorphExpr: {
+            if (C23fExprRootIsSelfOrRow(exprs, text, tr, e.BaseExpr, true)) {
+                return true;
+            }
+            childA = e.BaseExpr;
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.SwitchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.MatchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.LambdaExpr: {
+            if ((e.ExprFlags & 1) != 0) {
+                return C23fStmtsMutateSelf(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    tr,
+                    e.InnerExpr,
+                    nextD,
+                );
+            }
+
+            return C23fExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Query: {
+            childA = e.SourceExpr;
+            childB = e.WhereBody;
+            childC = e.AggBody;
+            childD = e.JoinPred;
+        }
+        default: {
+        }
+    }
+
+    if (childA != u32.MaxValue) {
+        if (C23fExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childA, nextD)) {
+            return true;
+        }
+    }
+    if (childB != u32.MaxValue) {
+        if (C23fExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childB, nextD)) {
+            return true;
+        }
+    }
+    if (childC != u32.MaxValue) {
+        if (C23fExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childC, nextD)) {
+            return true;
+        }
+    }
+    if (childD != u32.MaxValue) {
+        if (C23fExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childD, nextD)) {
+            return true;
+        }
+    }
+    u32 curF = argHead;
+    u32 fSteps = 0;
+    while (curF != u32.MaxValue && fSteps < 64) {
+        if (!args.TryGetAt(curF, out var fl)) {
+            break;
+        }
+        if (C23fExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            fl.ExprSlot,
+            nextD,
+        )) {
+            return true;
+        }
+        curF = fl.NextArg;
+        fSteps = AddU32(fSteps, 1);
+    }
+    if (curF != u32.MaxValue) {
+        return true;
+    }
+    u32 curArm = armHead;
+    u32 aSteps = 0;
+    while (curArm != u32.MaxValue && aSteps < 64) {
+        if (!arms.TryGetAt(curArm, out var arm)) {
+            break;
+        }
+        if (C23fExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            arm.PatExpr,
+            nextD,
+        )) {
+            return true;
+        }
+        if (C23fExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            arm.BodyFirst,
+            nextD,
+        )) {
+            return true;
+        }
+        curArm = arm.NextArm;
+        aSteps = AddU32(aSteps, 1);
+    }
+    if (curArm != u32.MaxValue) {
+        return true;
+    }
+    return false;
+}
+
+bool C23fStmtsMutateSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    C23fSelfTrack tr,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (firstStmt == u32.MaxValue) {
+        return false;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        return true;
+    }
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    u32 nextD = AddU32(depth, 1);
+    while (cur != u32.MaxValue && steps < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        u32 exA = u32.MaxValue;
+        u32 exB = u32.MaxValue;
+        u32 stA = u32.MaxValue;
+        u32 stB = u32.MaxValue;
+        u32 stC = u32.MaxValue;
+        u32 armHead = u32.MaxValue;
+        switch (s.Tag) {
+            case StmtsTag.Assign: {
+                if (C23fExprRootIsSelfOrRow(exprs, text, tr, s.TargetExpr, true)) {
+                    return true;
+                }
+                exA = s.TargetExpr;
+                exB = s.ValueExpr;
+            }
+            case StmtsTag.VarDecl: {
+                exA = s.InitExpr;
+            }
+            case StmtsTag.ExprStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.CheckStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.ReturnStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.FailStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.IfStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhenStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhileStmt: {
+                exA = s.CondExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.ForStmt: {
+                exA = s.CondExpr;
+                stA = s.InitStmt;
+                stB = s.StepStmt;
+                stC = s.BodyFirst;
+            }
+            case StmtsTag.ForeachStmt: {
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.RangeForStmt: {
+                exA = s.CondExpr;
+                exB = s.ValueExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.WithStmt: {
+                exA = s.InitExpr;
+                stA = s.BodyFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.MustElseStmt: {
+                exA = s.InitExpr;
+                stA = s.ElseFirst;
+            }
+            case StmtsTag.SwitchStmt: {
+                exA = s.ScrutineeExpr;
+                armHead = s.ArmFirst;
+            }
+            case StmtsTag.ParallelStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.DeferStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.SnapshotStmt: {
+                if (C23fExprRootIsSelfOrRow(exprs, text, tr, s.RegionExpr, true)) {
+                    return true;
+                }
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.HandleStmt: {
+                exA = s.ExprSlot;
+                stA = s.BodyFirst;
+            }
+            default: {
+            }
+        }
+
+        if (exA != u32.MaxValue) {
+            if (C23fExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                exA,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (exB != u32.MaxValue) {
+            if (C23fExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                exB,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stA != u32.MaxValue) {
+            if (C23fStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stA,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stB != u32.MaxValue) {
+            if (C23fStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stB,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stC != u32.MaxValue) {
+            if (C23fStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stC,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        u32 curArm = armHead;
+        u32 aSteps = 0;
+        while (curArm != u32.MaxValue && aSteps < 64) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            if (C23fExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                arm.PatExpr,
+                nextD,
+            )) {
+                return true;
+            }
+            if (C23fStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                arm.BodyFirst,
+                nextD,
+            )) {
+                return true;
+            }
+            curArm = arm.NextArm;
+            aSteps = AddU32(aSteps, 1);
+        }
+        if (curArm != u32.MaxValue) {
+            return true;
+        }
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+    return cur != u32.MaxValue;
+}
+
+bool C23fImplFnMutatesSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    u32 fnDeclSlot,
+) {
+    if (fnDeclSlot == u32.MaxValue) {
+        return true;
+    }
+    if (!decls.TryGetAt(fnDeclSlot, out var d)) {
+        return true;
+    }
+    if (d.Tag != DeclsTag.FnDecl) {
+        return true;
+    }
+    if (d.ParamFirst != u32.MaxValue) {
+        if (params.TryGetAt(d.ParamFirst, out var p0)) {
+            if (StrEq(text.Get(p0.Name), "self") && p0.ParamMode == 2) {
+                return true;
+            }
+        }
+    }
+    C23fSelfTrack tr = C23fEmptySelfTrack();
+    tr = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+    tr = C23fCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+    if (tr.Overflowed != 0) {
+        return true;
+    }
+    return C23fStmtsMutateSelf(decls, params, args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+}
+
+bool C23fDynMethodMutatesSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    in BcastDynImpls dynImpls,
+    u32 tableId,
+    str methodName,
+) {
+    u32 ii = 0;
+    while (ii < dynImpls.LiveCount) {
+        if (dynImpls.TryGetAt(ii, out var imp)) {
+            if (imp.TableId == tableId && StrEq(text.Get(imp.MethodName), methodName)) {
+                if (C23fImplFnMutatesSelf(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    imp.TargetDeclSlot,
+                )) {
+                    return true;
+                }
+            }
+        }
+        ii = AddU32(ii, 1);
+    }
+    return false;
+}
+
+u32 C23fFindDynMethodUserParamFirst(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23fState st,
+    Text text,
+    str protoStr,
+    str brandStr,
+    str methodName,
+) {
+    u32 pFirst = u32.MaxValue;
+    str cleanP = text.Get(C23fStripName(text, C23fStNsSym(st), protoStr));
+    u32 ifSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.InterfaceDecl, cleanP);
+    if (ifSlot != u32.MaxValue) {
+        if (decls.TryGetAt(ifSlot, out var ifd)) {
+            u32 curM = ifd.MemberFirst;
+            u32 mSteps = 0;
+            while (curM != u32.MaxValue && mSteps < 256) {
+                if (!members.TryGetAt(curM, out var mm)) {
+                    break;
+                }
+                if ((mm.MemberFlags & 256) != 0 && StrEq(text.Get(mm.Name), methodName)) {
+                    pFirst = mm.ExprSlot;
+                    break;
+                }
+                curM = mm.NextMember;
+                mSteps = AddU32(mSteps, 1);
+            }
+        }
+    }
+    if (pFirst == u32.MaxValue) {
+        u32 tId = C23fFindDynTableId(st, text, protoStr, brandStr);
+        if (tId != u32.MaxValue) {
+            u32 iCnt = C23fStDynImplCount(st);
+            u32 ii = 0;
+            while (ii < iCnt) {
+                if (st.TryGetAt(ii, out var irow)) {
+                    if (
+                        irow.DynImplTableId == tId
+                        && StrEq(text.Get(irow.DynImplMethodName), methodName)
+                        && irow.DynImplTargetDecl != u32.MaxValue
+                    ) {
+                        if (decls.TryGetAt(irow.DynImplTargetDecl, out var sfd)) {
+                            pFirst = sfd.ParamFirst;
+                        }
+                        break;
+                    }
+                }
+                ii = AddU32(ii, 1);
+            }
+        }
+    }
+    if (pFirst != u32.MaxValue && C23fParamIsIdOrSelf(params, typeNodes, text, pFirst)) {
+        if (params.TryGetAt(pFirst, out var p0)) {
+            pFirst = p0.NextParam;
+        }
+    }
+    return pFirst;
+}
+
+void C23fEmitDynUserParam(
+    in Decls decls,
+    in Params params,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    u32 paramSlot,
+    u32 argIdx,
+    Text text,
+    Arena outBuf,
+) {
+    if (!params.TryGetAt(paramSlot, out var pm)) {
+        return;
+    }
+    TextId subTySym = C23fSubstSym(tenv, pm.TypeName);
+    str tyStr = text.Get(subTySym);
+    u32 uSlot = C23fUnwrapRefinedNode(typeNodes, pm.TypeSlot);
+    bool isConst = (pm.ParamMode == 1);
+
+    if (StrEq(tyStr, "Text")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkTextPool * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkTextPool * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    if (StrEq(tyStr, "Arena")) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkScratchArena * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkScratchArena * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    bool isChunkPool = StrEq(tyStr, "ChunkPool");
+    bool isSliceBuilder = StrEq(tyStr, "SliceBuilder");
+    bool isChannel = StrEq(tyStr, "Channel");
+    bool isOwnedReg = false;
+    bool isDynParam = false;
+    if (uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var utn)) {
+            str un = text.Get(utn.Name);
+            if (StrEq(un, "ChunkPool")) {
+                isChunkPool = true;
+            } else if (StrEq(un, "SliceBuilder")) {
+                isSliceBuilder = true;
+            } else if (utn.Kind == 14 || StrEq(un, "Channel")) {
+                isChannel = true;
+            } else if (utn.Kind == 13 || StrEq(un, "OwnedRegion")) {
+                isOwnedReg = true;
+            } else if (utn.Kind == 15) {
+                isDynParam = true;
+            }
+        }
+    }
+    if (isChunkPool) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkChunkPool * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkChunkPool * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    if (isSliceBuilder) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkSliceBuilder * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkSliceBuilder * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    if (isChannel) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkIdChannel * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkIdChannel * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    if (isOwnedReg) {
+        if (pm.ParamMode == 4) {
+            C23hPushStr(outBuf, "DkRegion dk_dyn_arg_");
+        } else if (isConst) {
+            C23hPushStr(outBuf, "const DkRegion * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    if (isDynParam) {
+        if (pm.ParamMode == 2 || pm.ParamMode == 3) {
+            C23hPushStr(outBuf, "DkDynHandle * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkDynHandle dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    TextId cleanReg = C23fStripName(text, C23fStNsSym(st), tyStr);
+    u32 rDeclSlot = C23fFindDeclByKindAndName(decls, text, DeclsTag.RegionDecl, text.Get(cleanReg));
+    if (rDeclSlot == u32.MaxValue && uSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(uSlot, out var grtn)) {
+            if (grtn.Kind == 4) {
+                TextId gClean = C23fStripName(text, C23fStNsSym(st), text.Get(grtn.Name));
+                rDeclSlot = C23fFindDeclByKindAndName(
+                    decls,
+                    text,
+                    DeclsTag.RegionDecl,
+                    text.Get(gClean),
+                );
+            }
+        }
+    }
+
+    if (rDeclSlot != u32.MaxValue) {
+        if (isConst) {
+            C23hPushStr(outBuf, "const DkRegion * restrict dk_dyn_arg_");
+        } else {
+            C23hPushStr(outBuf, "DkRegion * restrict dk_dyn_arg_");
+        }
+        C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+        return;
+    }
+    C23fEmitCTypeSpec(
+        decls,
+        typeNodes,
+        consts,
+        aliases,
+        monoSpecs,
+        tenv,
+        pm.TypeSlot,
+        subTySym,
+        text,
+        outBuf,
+    );
+
+    if (pm.ParamMode == 2 || pm.ParamMode == 3) {
+        C23hPushStr(outBuf, " * restrict dk_dyn_arg_");
+    } else {
+        C23hPushStr(outBuf, " dk_dyn_arg_");
+    }
+    C23hPushU64(outBuf, argIdx.ProvenTo<u64>());
+}
+
+bool C23fParamIsIdOrSelf(in Params params, in TypeNodes typeNodes, in Text text, u32 pSlot) {
+    if (!params.TryGetAt(pSlot, out var p)) {
+        return false;
+    }
+    if (StrEq(text.Get(p.Name), "self")) {
+        return true;
+    }
+    if (p.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(p.TypeSlot, out var tn)) {
+            if (C23fIsIdLikeName(text.Get(tn.Name))) {
+                return true;
+            }
+        }
+    }
+    return C23fIsIdLikeName(text.Get(p.TypeName));
+}
+
+void C23fEmitDynDispatchers(
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in TypeNodes typeNodes,
+    in C23hConsts consts,
+    in C23hAliases aliases,
+    in C23hMonoSpecs monoSpecs,
+    in C23fTypeEnv tenv,
+    in C23fState st,
+    in BcastDynTables dynTables,
+    in BcastDynImpls dynImpls,
+    Text text,
+    Arena outBuf,
+) {
+    u32 ti = 0;
+    while (ti < dynTables.LiveCount) {
+        u32 protoSlot = u32.MaxValue;
+        u16 tabBrandId = 0;
+        if (dynTables.TryGetAt(ti, out var dt)) {
+            protoSlot = dt.ProtoDeclSlot;
+            tabBrandId = dt.BrandId;
+        }
+        u32 ii = 0;
+        while (ii < dynImpls.LiveCount) {
+            u32 impTab = u32.MaxValue;
+            TextId mSym = 0;
+            u32 sampleFnSlot = u32.MaxValue;
+            if (dynImpls.TryGetAt(ii, out var imp)) {
+                impTab = imp.TableId;
+                mSym = imp.MethodName;
+                sampleFnSlot = imp.TargetDeclSlot;
+            }
+            if (impTab != ti || mSym == 0) {
+                ii = AddU32(ii, 1);
+                continue;
+            }
+            str mName = text.Get(mSym);
+            bool already = false;
+            u32 jj = 0;
+            while (jj < ii) {
+                if (dynImpls.TryGetAt(jj, out var prevImp)) {
+                    if (prevImp.TableId == ti && StrEq(text.Get(prevImp.MethodName), mName)) {
+                        already = true;
+                        break;
+                    }
+                }
+                jj = AddU32(jj, 1);
+            }
+            if (already) {
+                ii = AddU32(ii, 1);
+                continue;
+            }
+
+            // Determine return type and user-supplied parameter list from InterfaceDecl member (or sample impl fn)
+            u32 retTySlot = u32.MaxValue;
+            TextId retTyName = 0;
+            TextId retErrName = 0;
+            u32 ifaceParamFirst = u32.MaxValue;
+            if (protoSlot != u32.MaxValue) {
+                if (decls.TryGetAt(protoSlot, out var ifd)) {
+                    u32 curM = ifd.MemberFirst;
+                    u32 mSteps = 0;
+                    while (curM != u32.MaxValue && mSteps < 256) {
+                        if (!members.TryGetAt(curM, out var mm)) {
+                            break;
+                        }
+                        if ((mm.MemberFlags & 256) != 0 && StrEq(text.Get(mm.Name), mName)) {
+                            retTySlot = mm.TypeSlot;
+                            retTyName = mm.TypeName;
+                            ifaceParamFirst = mm.ExprSlot;
+                            break;
+                        }
+                        curM = mm.NextMember;
+                        mSteps = AddU32(mSteps, 1);
+                    }
+                }
+            }
+            if (retTyName == 0 && sampleFnSlot != u32.MaxValue) {
+                if (decls.TryGetAt(sampleFnSlot, out var sfd)) {
+                    retTySlot = sfd.RetTypeSlot;
+                    retTyName = sfd.RetType;
+                    retErrName = sfd.RetErrType;
+                    if (ifaceParamFirst == u32.MaxValue) {
+                        ifaceParamFirst = sfd.ParamFirst;
+                    }
+                }
+            }
+            bool retIsResultNode = false;
+            u32 uRetSlot = C23fUnwrapRefinedNode(typeNodes, retTySlot);
+            if (uRetSlot != u32.MaxValue) {
+                if (typeNodes.TryGetAt(uRetSlot, out var rtn)) {
+                    if (rtn.Kind == 2) {
+                        retIsResultNode = true;
+                        if (retErrName == 0 && rtn.ErrSlot != u32.MaxValue) {
+                            u32 uErrSlot = C23fUnwrapRefinedNode(typeNodes, rtn.ErrSlot);
+                            if (uErrSlot != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(uErrSlot, out var etn)) {
+                                    retErrName = etn.Name;
+                                }
+                            }
+                        }
+                        if (rtn.InnerSlot != u32.MaxValue) {
+                            u32 uOkSlot = C23fUnwrapRefinedNode(typeNodes, rtn.InnerSlot);
+                            if (uOkSlot != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(uOkSlot, out var oktn)) {
+                                    if (oktn.Kind == 15) {
+                                        retTyName = text.Intern("DkDynHandle");
+                                    } else if (oktn.Name != 0) {
+                                        retTyName = oktn.Name;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Skip leading `Id`/`self` param on user-arg list when present
+            u32 userParamFirst = ifaceParamFirst;
+            if (
+                userParamFirst != u32.MaxValue
+                && C23fParamIsIdOrSelf(params, typeNodes, text, userParamFirst)
+            ) {
+                if (params.TryGetAt(userParamFirst, out var p0)) {
+                    userParamFirst = p0.NextParam;
+                }
+            }
+            u32 userParamCount = 0;
+            u32 upScan = userParamFirst;
+            while (upScan != u32.MaxValue && userParamCount < 32) {
+                if (!params.TryGetAt(upScan, out var up)) {
+                    break;
+                }
+                if (up.ParamMode != 5) {
+                    userParamCount = AddU32(userParamCount, 1);
+                }
+                upScan = up.NextParam;
+            }
+            bool isVoidRet = (!retIsResultNode && retErrName == 0 && retTyName != 0 && StrEq(text.Get(retTyName), "void"));
+
+            bool methodReadOnly = C23fStDynMethodIsReadOnly(st, text, ti, mName);
+
+            // Emit `static inline <RetTy> dk_dyn_dispatch_<ti>_<mName>(DkDynHandle h, [const ]DkRegion * restrict dk_dyn_reg_<tag>..., <args...>)`
+            C23hPushStr(outBuf, "DK_MAYBE_UNUSED static inline ");
+            C23fEmitReturnCTypeSpec(
+                decls,
+                typeNodes,
+                consts,
+                aliases,
+                monoSpecs,
+                tenv,
+                retTySlot,
+                retTyName,
+                retErrName,
+                text,
+                outBuf,
+            );
+
+            C23hPushStr(outBuf, " dk_dyn_dispatch_");
+            C23hPushU64(outBuf, ti.ProvenTo<u64>());
+            C23hPushByte(outBuf, 95);
+            C23hPushStr(outBuf, mName);
+            C23hPushStr(outBuf, "(DkDynHandle h");
+
+            u32 ki = 0;
+            while (ki < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ki, out var kimp)) {
+                    if (kimp.TableId == ti && StrEq(text.Get(kimp.MethodName), mName)) {
+                        if (methodReadOnly) {
+                            C23hPushStr(outBuf, ", const DkRegion * restrict dk_dyn_reg_");
+                        } else {
+                            C23hPushStr(outBuf, ", DkRegion * restrict dk_dyn_reg_");
+                        }
+                        C23hPushU64(outBuf, kimp.ImplTag.ProvenTo<u64>());
+                    }
+                }
+                ki = AddU32(ki, 1);
+            }
+
+            u32 pCur = userParamFirst;
+            u32 pIdx = 0;
+            while (pCur != u32.MaxValue && pIdx < 32) {
+                if (!params.TryGetAt(pCur, out var pm)) {
+                    break;
+                }
+                if (pm.ParamMode != 5) {
+                    C23hPushStr(outBuf, ", ");
+                    C23fEmitDynUserParam(
+                        decls,
+                        params,
+                        typeNodes,
+                        consts,
+                        aliases,
+                        monoSpecs,
+                        tenv,
+                        st,
+                        pCur,
+                        pIdx,
+                        text,
+                        outBuf,
+                    );
+
+                    pIdx = AddU32(pIdx, 1);
+                }
+                pCur = pm.NextParam;
+            }
+            C23hEmitLn(outBuf, ") {");
+
+            // Silence unused parameters (-Werror)
+            ki = 0;
+            while (ki < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ki, out var kimp2)) {
+                    if (kimp2.TableId == ti && StrEq(text.Get(kimp2.MethodName), mName)) {
+                        C23hPushStr(outBuf, "    (void)dk_dyn_reg_");
+                        C23hPushU64(outBuf, kimp2.ImplTag.ProvenTo<u64>());
+                        C23hEmitLn(outBuf, ";");
+                    }
+                }
+                ki = AddU32(ki, 1);
+            }
+            u32 piSil = 0;
+            while (piSil < userParamCount) {
+                C23hPushStr(outBuf, "    (void)dk_dyn_arg_");
+                C23hPushU64(outBuf, piSil.ProvenTo<u64>());
+                C23hEmitLn(outBuf, ";");
+                piSil = AddU32(piSil, 1);
+            }
+
+            // Runtime brand_id check (fail-closed defense-in-depth brand isolation)
+            C23hPushStr(outBuf, "    if ((h).brand_id != ");
+            C23hPushU64(outBuf, tabBrandId.ProvenTo<u64>());
+            C23hEmitLn(outBuf, "u) { dk_trap(\"DK-E330: Dyn brand mismatch\"); }");
+
+            // Closed static `switch ((h).tag)` dispatcher (zero heap, zero function pointers)
+            C23hEmitLn(outBuf, "    switch ((h).tag) {");
+            ki = 0;
+            while (ki < dynImpls.LiveCount) {
+                if (dynImpls.TryGetAt(ki, out var kimp3)) {
+                    if (kimp3.TableId == ti && StrEq(text.Get(kimp3.MethodName), mName)) {
+                        u16 kTag = kimp3.ImplTag;
+                        u32 kFnSlot = kimp3.TargetDeclSlot;
+                        u32 kFnParamCnt = 0;
+                        if (kFnSlot != u32.MaxValue) {
+                            if (decls.TryGetAt(kFnSlot, out var kfd)) {
+                                u32 kpCur = kfd.ParamFirst;
+                                u32 kpGuard = 0;
+                                while (kpCur != u32.MaxValue && kpGuard < 64) {
+                                    if (!params.TryGetAt(kpCur, out var kpm)) {
+                                        break;
+                                    }
+                                    if (kpm.ParamMode != 5) {
+                                        kFnParamCnt = AddU32(kFnParamCnt, 1);
+                                    }
+                                    kpCur = kpm.NextParam;
+                                    kpGuard = AddU32(kpGuard, 1);
+                                }
+                            }
+                        }
+                        bool passSlotId = (kFnParamCnt == AddU32(userParamCount, 1));
+                        C23hPushStr(outBuf, "        case ");
+                        C23hPushU64(outBuf, kTag.ProvenTo<u64>());
+                        C23hEmitLn(outBuf, "u: {");
+                        C23hPushStr(outBuf, "            if (dk_dyn_reg_");
+                        C23hPushU64(outBuf, kTag.ProvenTo<u64>());
+                        C23hEmitLn(
+                            outBuf,
+                            " == NULL) { dk_trap(\"DK-E307: missing backing region\"); }",
+                        );
+
+                        C23hPushStr(outBuf, "            ");
+                        if (!isVoidRet) {
+                            C23hPushStr(outBuf, "return ");
+                        }
+                        if (kFnSlot != u32.MaxValue) {
+                            using var kNameBuf = Arena.Scratch(256);
+                            C23fEmitFnNameBuf(decls, st, kFnSlot, text, kNameBuf);
+                            C23hPushStr(outBuf, kNameBuf.AsStr());
+                        } else {
+                            C23hPushStr(outBuf, "dk_");
+                            C23hPushStr(
+                                outBuf,
+                                text.Get(C23fStripName(text, C23fStNsSym(st), text.Get(kimp3.ImplRegName))),
+                            );
+
+                            C23hPushByte(outBuf, 95);
+                            C23hPushStr(outBuf, mName);
+                        }
+                        C23hPushStr(outBuf, "(dk_dyn_reg_");
+                        C23hPushU64(outBuf, kTag.ProvenTo<u64>());
+                        if (passSlotId) {
+                            C23hPushStr(outBuf, ", (DkId)(h).slot_id");
+                        }
+                        u32 ai = 0;
+                        while (ai < userParamCount) {
+                            C23hPushStr(outBuf, ", dk_dyn_arg_");
+                            C23hPushU64(outBuf, ai.ProvenTo<u64>());
+                            ai = AddU32(ai, 1);
+                        }
+                        if (isVoidRet) {
+                            C23hEmitLn(outBuf, "); return;");
+                        } else {
+                            C23hEmitLn(outBuf, ");");
+                        }
+                        C23hEmitLn(outBuf, "        }");
+                    }
+                }
+                ki = AddU32(ki, 1);
+            }
+            C23hEmitLn(outBuf, "        default: dk_trap(\"DK-E307: invalid Dyn tag\");");
+            C23hEmitLn(outBuf, "    }");
+            C23hEmitLn(outBuf, "}");
+            C23hEmitLn(outBuf, "");
+            ii = AddU32(ii, 1);
+        }
+        ti = AddU32(ti, 1);
+    }
+}
+
 bool C23fExprHasLambda(
     in ArgLinks args,
     in SwitchArms arms,
@@ -30914,12 +34032,49 @@ void C23fEmitPipelineDecl(
     C23hEmitLn(outBuf, "");
 }
 
+bool C23fImplFnHasIfaceCollision(in Decls decls, in C23fState st, u32 declSlot, Text text) {
+    if (!decls.TryGetAt(declSlot, out var d)) {
+        return false;
+    }
+    if (d.Tag != DeclsTag.FnDecl || d.ImplTarget == 0 || d.ImplInterface == 0) {
+        return false;
+    }
+    TextId nsSym = C23fStNsSym(st);
+    str tgtStr = text.Get(d.ImplTarget);
+    str mStr = text.Get(d.Name);
+    str ifaceStr = text.Get(d.ImplInterface);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (i != declSlot) {
+            if (decls.TryGetAt(i, out var other)) {
+                if (
+                    other.Tag == DeclsTag.FnDecl
+                    && (other.DeclFlags & 2) == 0
+                    && other.ImplTarget != 0
+                    && StrEq(text.Get(other.Name), mStr)
+                    && C23fNamesMatchStripped(text, nsSym, text.Get(other.ImplTarget), tgtStr)
+                    && !StrEq(text.Get(other.ImplInterface), ifaceStr)
+                ) {
+                    return true;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
 void C23fEmitFnNameBuf(in Decls decls, in C23fState st, u32 declSlot, Text text, Arena outName) {
     if (!decls.TryGetAt(declSlot, out var d)) {
         return;
     }
     C23hPushStr(outName, "dk_");
     if (d.ImplTarget != 0) {
+        if (d.ImplInterface != 0 && C23fImplFnHasIfaceCollision(decls, st, declSlot, text)) {
+            TextId cleanI = C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplInterface));
+            C23hPushStr(outName, text.Get(cleanI));
+            C23hPushByte(outName, 95);
+        }
         TextId cleanT = C23fStripName(text, C23fStNsSym(st), text.Get(d.ImplTarget));
         C23hPushStr(outName, text.Get(cleanT));
         C23hPushByte(outName, 95);
@@ -30959,6 +34114,23 @@ pub void EmitC23HeaderFull(
     using var monoSpecs = C23hMonoSpecs.Init();
     using var sizeClasses = C23hSizeClass.Init();
     using var emptyReach = DeffReachable.Init();
+    using var dynTables = BcastDynTables.Init();
+    using var dynImpls = BcastDynImpls.Init();
+    using var dynDiags = Diagnostics.Init();
+
+    BcastBuildDynTables(
+        decls,
+        params,
+        members,
+        attrs,
+        typeNodes,
+        emptyReach,
+        0,
+        text,
+        dynDiags,
+        dynTables,
+        dynImpls,
+    );
 
     C23hEvalConsts(decls, stmts, exprs, text, consts);
     C23hBuildAliases(decls, typeNodes, text, aliases);
@@ -30995,6 +34167,26 @@ pub void EmitC23HeaderFull(
         sizeClasses,
         text,
     );
+
+    if (dynTables.LiveCount > 0) {
+        C23hEmitLn(outBuf, "#ifndef DK_DYN_HANDLE_DEFINED");
+        C23hEmitLn(outBuf, "#ifndef _CRT_SECURE_NO_WARNINGS");
+        C23hEmitLn(outBuf, "#define _CRT_SECURE_NO_WARNINGS");
+        C23hEmitLn(outBuf, "#endif");
+        C23hEmitLn(outBuf, "#include <stdbool.h>");
+        C23hEmitLn(outBuf, "#include <stdint.h>");
+        C23hEmitLn(outBuf, "#include <stdio.h>");
+        C23hEmitLn(outBuf, "#include <stdlib.h>");
+        C23hEmitLn(outBuf, "#ifndef DK_MAYBE_UNUSED");
+        C23hEmitLn(outBuf, "#if defined(__GNUC__) || defined(__clang__)");
+        C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED __attribute__((unused))");
+        C23hEmitLn(outBuf, "#else");
+        C23hEmitLn(outBuf, "#define DK_MAYBE_UNUSED");
+        C23hEmitLn(outBuf, "#endif");
+        C23hEmitLn(outBuf, "#endif");
+        C23hEmitLn(outBuf, "#endif");
+        C23fEmitDynRuntimePreamble(outBuf);
+    }
 
     C23lEmitClassicHeader(
         decls,
@@ -31102,8 +34294,27 @@ pub void EmitC23ModuleFull(
     using var sizeClasses = C23hSizeClass.Init();
     using var emptyEnv = C23fTypeEnv.Init();
     using var dummyVars = C23fVars.Init();
+    using var dynTables = BcastDynTables.Init();
+    using var dynImpls = BcastDynImpls.Init();
 
     C23fInitState(st, opts, nsSym, detectedMain);
+    C23fBuildAndLoadDynTables(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        reachable,
+        text,
+        st,
+        dynTables,
+        dynImpls,
+    );
+
     C23hEvalConsts(decls, stmts, exprs, text, consts);
     C23hBuildAliases(decls, typeNodes, text, aliases);
     C23lComputeReachableCols(
@@ -31165,6 +34376,9 @@ pub void EmitC23ModuleFull(
     C23hEmitPreambleEx(decls, members, stmts, exprs, attrs, typeNodes, opts, text, outBuf);
     C23pEmitParRuntimeHelpers(decls, stmts, exprs, attrs, typeNodes, opts, text, outBuf);
     C23fEmitCoreShims(outBuf);
+    if (dynTables.LiveCount > 0) {
+        C23fEmitDynRuntimePreamble(outBuf);
+    }
 
     // 5. Consts, Enums, Variant Tags, Concrete & Monomorphized Structs
     C23fEmitConstDecls(decls, typeNodes, consts, aliases, monoSpecs, emptyEnv, text, outBuf);
@@ -31244,7 +34458,7 @@ pub void EmitC23ModuleFull(
         if (decls.TryGetAt(dIdx, out var d)) {
             if (d.Tag == DeclsTag.FnDecl && dIdx != mainSlot && (d.DeclFlags & 2) == 0) {
                 if (d.GenericFirst == u32.MaxValue && d.HasSchema == 0) {
-                    if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                    if (C23fIsDeclLiveOrDyn(reachable, dynImpls, dIdx, enablePrune)) {
                         using var fNameBuf = Arena.Scratch(256);
                         C23fEmitFnNameBuf(decls, st, dIdx, text, fNameBuf);
                         bool isExt = (isLib && (d.DeclFlags & 1) != 0);
@@ -31410,6 +34624,23 @@ pub void EmitC23ModuleFull(
         mIdx = AddU32(mIdx, 1);
     }
     C23hEmitLn(outBuf, "");
+    if (dynTables.LiveCount > 0) {
+        C23fEmitDynDispatchers(
+            decls,
+            params,
+            members,
+            typeNodes,
+            consts,
+            aliases,
+            monoSpecs,
+            emptyEnv,
+            st,
+            dynTables,
+            dynImpls,
+            text,
+            outBuf,
+        );
+    }
 
     // 9. Function Bodies (concrete fns, `where P : has Schema`, mono/size-class fns, pipelines)
     dIdx = 0;
@@ -31417,7 +34648,7 @@ pub void EmitC23ModuleFull(
         if (decls.TryGetAt(dIdx, out var d2)) {
             if (d2.Tag == DeclsTag.FnDecl && dIdx != mainSlot && (d2.DeclFlags & 2) == 0) {
                 if (d2.GenericFirst == u32.MaxValue && d2.HasSchema == 0) {
-                    if (C23fIsDeclLive(reachable, dIdx, enablePrune)) {
+                    if (C23fIsDeclLiveOrDyn(reachable, dynImpls, dIdx, enablePrune)) {
                         using var fNameBuf2 = Arena.Scratch(256);
                         C23fEmitFnNameBuf(decls, st, dIdx, text, fNameBuf2);
                         bool isExt2 = (isLib && (d2.DeclFlags & 1) != 0);

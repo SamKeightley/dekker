@@ -988,7 +988,14 @@ C23hEvalRes C23hEvalExprDepth(
                 }
                 return C23hEvalNone();
             }
-            if (lhs.Kind == 4 && rhs.Kind == 4 && lhs.IntVal >= 0 && rhs.IntVal >= 0) {
+            if (
+                lhs.Kind == 4
+                && rhs.Kind == 4
+                && lhs.IntVal >= 0
+                && rhs.IntVal >= 0
+                && lhs.IntVal <= 4_294_967_295
+                && rhs.IntVal <= 4_294_967_295
+            ) {
                 u32 lSlot = lhs.IntVal.ProvenTo<u32>();
                 u32 rSlot = rhs.IntVal.ProvenTo<u32>();
                 if (exprs.TryGetAt(lSlot, out var leStr)) {
@@ -3145,6 +3152,10 @@ pub void C23hMangleTypeAtom(in C23hAliases aliases, in Text text, str rawTy, Are
         C23hPushStr(outBuf, "u8");
         return;
     }
+    if (C23hIsDynBaseStr(norm)) {
+        C23hPushStr(outBuf, "DkDynHandle");
+        return;
+    }
     using var tailBuf = Arena.Scratch(1.KB);
     C23hStripLastDotSegment(norm, tailBuf);
     C23hEmitMangledRaw(tailBuf.AsStr(), outBuf);
@@ -3174,6 +3185,23 @@ bool C23hIsIdBaseStr(str s) {
         return true;
     }
     return C23hStartsWithGeneric(s, "OwnedId");
+}
+
+bool C23hIsDynBaseStr(str s) {
+    if (StrEq(s, "Dyn")) {
+        return true;
+    }
+    if (C23hStartsWithGeneric(s, "Dyn")) {
+        return true;
+    }
+    u32 len = StrLen(s);
+    if (len >= 4 && C23hSliceEqLit(s, 0, 3, "Dyn")) {
+        u8 nb = StrByteAt(s, 3);
+        if (nb == 60 || nb == 91 || nb == 46) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool C23hStrEqTagSuffix(str candidate, str baseName) {
@@ -3413,6 +3441,10 @@ pub void C23hEmitCType(
         C23hPushStr(outBuf, "DkId");
         return;
     }
+    if (C23hIsDynBaseStr(s)) {
+        C23hPushStr(outBuf, "DkDynHandle");
+        return;
+    }
     if (C23hStartsWithGeneric(s, "OwnedRegion")) {
         C23hPushStr(outBuf, "DkRegion");
         return;
@@ -3493,6 +3525,10 @@ pub void C23hEmitCTypeFromNode(
         }
         if (tn.ArgFirst != u32.MaxValue) {
             if (typeNodes.TryGetAt(tn.ArgFirst, out var argTn)) {
+                if (argTn.Kind == 15) {
+                    C23hPushStr(outBuf, "DkDynHandle");
+                    return;
+                }
                 C23hMangleTypeAtom(aliases, text, text.Get(argTn.Name), outBuf);
                 return;
             }
@@ -3508,6 +3544,10 @@ pub void C23hEmitCTypeFromNode(
         C23hPushStr(outBuf, "DkIdChannel");
         return;
     }
+    if (tn.Kind == 15) {
+        C23hPushStr(outBuf, "DkDynHandle");
+        return;
+    }
     if (tn.Kind == 2 && tn.InnerSlot != u32.MaxValue && tn.ErrSlot != u32.MaxValue) {
         // T ! E
         u32 okSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
@@ -3516,12 +3556,20 @@ pub void C23hEmitCTypeFromNode(
         str errName = "u32";
         if (okSlot != u32.MaxValue) {
             if (typeNodes.TryGetAt(okSlot, out var okTn)) {
-                okName = text.Get(okTn.Name);
+                if (okTn.Kind == 15) {
+                    okName = "DkDynHandle";
+                } else {
+                    okName = text.Get(okTn.Name);
+                }
             }
         }
         if (errSlot != u32.MaxValue) {
             if (typeNodes.TryGetAt(errSlot, out var errTn)) {
-                errName = text.Get(errTn.Name);
+                if (errTn.Kind == 15) {
+                    errName = "DkDynHandle";
+                } else {
+                    errName = text.Get(errTn.Name);
+                }
             }
         }
         C23hPushStr(outBuf, "DkRes_");
@@ -3534,12 +3582,20 @@ pub void C23hEmitCTypeFromNode(
         u32 inSlot = C23hUnwrapRefinedTypeSlot(typeNodes, tn.InnerSlot);
         if (inSlot != u32.MaxValue) {
             if (typeNodes.TryGetAt(inSlot, out var inTn)) {
+                if (inTn.Kind == 15) {
+                    C23hPushStr(outBuf, "DkOpt_DkDynHandle");
+                    return;
+                }
                 str inName = text.Get(inTn.Name);
                 using var resInBuf = Arena.Scratch(1.KB);
                 C23hResolveAliasToArena(aliases, text, inName, resInBuf);
                 str resolvedIn = resInBuf.AsStr();
                 if (C23hIsIdBaseStr(resolvedIn)) {
                     C23hPushStr(outBuf, "DkId");
+                    return;
+                }
+                if (C23hIsDynBaseStr(resolvedIn)) {
+                    C23hPushStr(outBuf, "DkOpt_DkDynHandle");
                     return;
                 }
                 C23hPushStr(outBuf, "DkOpt_");

@@ -63,6 +63,22 @@ struct DtypShapeInfo {
     u32 Dim3;
 }
 
+struct DtypSelfTrack {
+    TextId Alias0;
+    TextId Alias1;
+    TextId Alias2;
+    TextId Alias3;
+    TextId Row0;
+    TextId Row1;
+    TextId Row2;
+    TextId Row3;
+    TextId Row4;
+    TextId Row5;
+    TextId Row6;
+    TextId Row7;
+    u32 Overflowed;
+}
+
 // Single-slot mutable pass state
 [Static]
 region DtypState[4] {
@@ -942,6 +958,7 @@ bool DtypIsBuiltinGenericName(str s) {
         || StrEq(s, "ChunkRange")
         || StrEq(s, "SliceBuilder")
         || StrEq(s, "Link")
+        || StrEq(s, "Dyn")
     ) {
         return true;
     }
@@ -2369,6 +2386,27 @@ DtypTy DtypResolveTypeNode(
         return resolved;
     }
 
+    // Kind 15: Bounded slab-backed `Dyn<Proto, @G>`
+    if (tn.Kind == 15) {
+        TextId protoSym = 0;
+        if (tn.InnerSlot != u32.MaxValue) {
+            if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                protoSym = DtypStripQualSym(text, ptn.Name);
+            }
+        }
+        return DtypTy {
+            Kind = 25,
+            Bits = 0,
+            Signed = 0,
+            Name = protoSym,
+            ErrName = tn.UnitOrBrand,
+            TypeSlot = tSlot,
+            UnitDimSlot = u32.MaxValue,
+            InnerKind = 0,
+            Flags = 0,
+        };
+    }
+
     // Kind 9: Slice/array `T[N]`
     if (tn.Kind == 9) {
         return DtypTy {
@@ -3458,6 +3496,143 @@ void DtypCheckInterfaces(
     }
 }
 
+u32 DtypCountIfaceImpls(in Decls decls, Text text, TextId protoSym) {
+    TextId baseProto = DtypStripQualSym(text, protoSym);
+    u32 count = 0;
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ImplementDecl) {
+                TextId impBase = DtypStripQualSym(text, d.Name);
+                if (impBase == baseProto) {
+                    count = AddU32(count, 1);
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return count;
+}
+
+bool DtypRegionImplementsIface(in Decls decls, Text text, TextId protoSym, TextId regSym) {
+    TextId baseProto = DtypStripQualSym(text, protoSym);
+    TextId baseReg = DtypStripQualSym(text, regSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (d.Tag == DeclsTag.ImplementDecl) {
+                if (
+                    DtypStripQualSym(text, d.Name) == baseProto
+                    && DtypStripQualSym(text, d.TargetType) == baseReg
+                ) {
+                    return true;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+bool DtypRegionIsBounded(in Decls decls, in Attrs attrs, Text text, TextId regSym) {
+    u32 rSlot = DtypFindRegionDecl(decls, text, regSym);
+    if (rSlot == u32.MaxValue) {
+        return false;
+    }
+    if (
+        AstFindDeclAttr(attrs, text, rSlot, "Resizable") != u32.MaxValue
+        || AstFindDeclAttr(attrs, text, rSlot, "Dynamic") != u32.MaxValue
+    ) {
+        return false;
+    }
+    if (decls.TryGetAt(rSlot, out var rd)) {
+        if (rd.Tag == DeclsTag.RegionDecl && rd.CapacityLit != 0) {
+            return StrLen(text.Get(rd.CapacityLit)) > 0;
+        }
+    }
+    return false;
+}
+
+void DtypCheckAllDynTypeNodes(
+    in Decls decls,
+    in TypeNodes typeNodes,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+) {
+    u32 i = 0;
+    while (i < typeNodes.LiveCount) {
+        if (typeNodes.TryGetAt(i, out var tn)) {
+            if (tn.Kind == 0 && tn.Name != 0 && StrEq(text.Get(tn.Name), "Dyn")) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "brand",
+                    tn.Line,
+                    "bounded `Dyn<Proto, @G>` requires explicit protocol and `@Brand` parameters",
+                    "annotate `Dyn` with both a protocol interface and an explicit `@Brand`, such as `Dyn<Proto, @G>`",
+                    "replace bare `Dyn` with `Dyn<Proto, @G>`",
+                );
+            } else if (tn.Kind == 15) {
+                u32 line = tn.Line;
+                TextId protoSym = 0;
+                if (tn.InnerSlot != u32.MaxValue) {
+                    if (typeNodes.TryGetAt(tn.InnerSlot, out var ptn)) {
+                        protoSym = DtypStripQualSym(text, ptn.Name);
+                    }
+                }
+                if (protoSym == 0 || DtypFindInterfaceDecl(decls, text, protoSym) == u32.MaxValue) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E220",
+                        "interface",
+                        line,
+                        "Dyn protocol `",
+                        protoSym,
+                        "` does not name a declared `interface`",
+                        "declare or import the interface referenced by `Dyn<Proto, @G>`",
+                        "declare `interface Proto { ... }` before using `Dyn<Proto, @G>`",
+                    );
+                } else if (DtypCountIfaceImpls(decls, text, protoSym) == 0) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E307",
+                        "interface",
+                        line,
+                        "Dyn protocol `",
+                        protoSym,
+                        "` has zero concrete `implement` blocks",
+                        "declare at least one `implement Proto for Region { ... }` block",
+                        "add an `implement` block for a bounded region",
+                    );
+                }
+
+                if (tn.UnitOrBrand == 0 || StrLen(text.Get(tn.UnitOrBrand)) == 0) {
+                    DtypEmitErr(
+                        st,
+                        diags,
+                        text,
+                        "DK-E330",
+                        "brand",
+                        line,
+                        "bounded `Dyn<Proto, @G>` requires an explicit `@Brand` parameter",
+                        "annotate `Dyn` with an explicit brand parameter such as `Dyn<Proto, @G>`",
+                        "add `, @G` to `Dyn<Proto, @G>`",
+                    );
+                }
+            }
+        }
+
+        i = AddU32(i, 1);
+    }
+}
+
 void DtypCheckReplicatedRegions(
     in Decls decls,
     in Members members,
@@ -3635,7 +3810,7 @@ DtypEvalRes DtypEvalConstExpr(
         }
         case ExprsTag.CharLit: {
             var cp = DtypParseCharLit(text.Get(e.Raw));
-            if (cp.Valid == 1) {
+            if (cp.Valid == 1 && cp.Mag <= 9_223_372_036_854_775_807) {
                 return DtypEvalInt(cp.Mag.ProvenTo<i64>());
             }
             return DtypEvalNone();
@@ -4520,6 +4695,96 @@ void DtypCheckAssignCompatDepth(
             "handles cannot be coerced to integers; use `.Slot` if an index is needed",
             "use an explicit handle type or `.Slot`",
         );
+
+        return;
+    }
+
+    // Bounded slab-backed Dyn<Proto, @G> checks (DK-E328 forgery, DK-E330 brand, DK-E303 proto)
+    if (want.Kind == 25 && got.Kind == 25) {
+        if (want.Name != 0 && got.Name != 0 && want.Name != got.Name) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "Dyn interface mismatch between `Dyn<ProtoA, @G>` and `Dyn<ProtoB, @G>`",
+                "ensure both `Dyn` handles share the same interface",
+                "align the `Dyn` interface type",
+            );
+
+            return;
+        }
+        if (
+            want.ErrName != 0
+            && got.ErrName != 0
+            && StrLen(text.Get(want.ErrName)) > 0
+            && StrLen(text.Get(got.ErrName)) > 0
+            && want.ErrName != got.ErrName
+        ) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E330",
+                "brand",
+                line,
+                "Dyn brand mismatch: cannot assign or pass `Dyn<Proto, @A>` where `Dyn<Proto, @B>` is expected",
+                "match `@Brand` parameters on `Dyn<Proto, @G>` handles",
+                "align `@G` brand parameters",
+            );
+        }
+
+        return;
+    }
+    if (want.Kind == 25) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot forge unforgeable `Dyn<Proto, @G>` handle from an integer or raw handle",
+            "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+            "replace the value with `DynPack<Proto, @G>(region, id)`",
+        );
+
+        return;
+    }
+    if (got.Kind == 25) {
+        if (
+            want.Kind == 3
+            || want.Kind == 19
+            || want.Kind == 4
+            || want.Kind == 20
+            || want.Kind == 10
+        ) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E328",
+                "handle",
+                line,
+                "cannot coerce unforgeable `Dyn<Proto, @G>` handle to a numeric or raw handle type",
+                "`Dyn<Proto, @G>` handles are opaque and unforgeable; only equality, copy, and method calls are permitted",
+                "remove the numeric/handle coercion",
+            );
+        } else {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E303",
+                "type",
+                line,
+                "type mismatch: cannot assign `Dyn<Proto, @G>` to incompatible target type",
+                "make the value type match the expected type",
+                "align the target type with `Dyn<Proto, @G>`",
+            );
+        }
 
         return;
     }
@@ -6152,6 +6417,23 @@ DtypTy DtypCheckFieldAccess(
 ) {
     str fStr = text.Get(fieldSym);
 
+    // Unforgeable bounded `Dyn<Proto, @G>` handles are opaque: forbid direct field read/write (DK-E328)
+    if (baseTy.Kind == 25) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot access internal fields of unforgeable `Dyn<Proto, @G>` handle",
+            "`Dyn<Proto, @G>` handles are opaque; only declared interface method calls, copy, and equality are permitted",
+            "remove the direct field access on `Dyn<Proto, @G>`",
+        );
+
+        return DtypUnknownTy();
+    }
+
     // Size suffixes on integer literals (`16.KB`, `4.MB`, etc.)
     if (baseTy.Kind == 19) {
         if (StrEq(fStr, "KB") || StrEq(fStr, "MB") || StrEq(fStr, "GB") || StrEq(fStr, "B")) {
@@ -6390,6 +6672,2033 @@ DtypTy DtypCheckFieldAccess(
     return DtypUnknownTy();
 }
 
+bool DtypParamIsHandleOrSelf(in Params params, in TypeNodes typeNodes, in Text text, u32 pSlot) {
+    if (!params.TryGetAt(pSlot, out var p)) {
+        return false;
+    }
+    if (StrEq(text.Get(p.Name), "self")) {
+        return true;
+    }
+    if (p.TypeSlot != u32.MaxValue) {
+        if (typeNodes.TryGetAt(p.TypeSlot, out var tn)) {
+            str tnStr = text.Get(tn.Name);
+            if (
+                StrEq(tnStr, "Id")
+                || StrEq(tnStr, "ProvenId")
+                || StrEq(tnStr, "OwnedId")
+                || StrEq(tnStr, "Link")
+            ) {
+                return true;
+            }
+        }
+    }
+    str pTyStr = text.Get(p.TypeName);
+    if (
+        StrEq(pTyStr, "Id")
+        || StrEq(pTyStr, "ProvenId")
+        || StrEq(pTyStr, "OwnedId")
+        || StrEq(pTyStr, "Link")
+    ) {
+        return true;
+    }
+    return false;
+}
+
+DtypSelfTrack DtypEmptySelfTrack() {
+    return DtypSelfTrack {
+        Alias0 = 0,
+        Alias1 = 0,
+        Alias2 = 0,
+        Alias3 = 0,
+        Row0 = 0,
+        Row1 = 0,
+        Row2 = 0,
+        Row3 = 0,
+        Row4 = 0,
+        Row5 = 0,
+        Row6 = 0,
+        Row7 = 0,
+        Overflowed = 0,
+    };
+}
+
+bool DtypSelfTrackIsAlias(DtypSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (StrEq(text.Get(sym), "self")) {
+        return true;
+    }
+    return sym == tr.Alias0 || sym == tr.Alias1 || sym == tr.Alias2 || sym == tr.Alias3;
+}
+
+bool DtypSelfTrackIsRow(DtypSelfTrack tr, TextId sym) {
+    if (sym == 0) {
+        return false;
+    }
+    if (sym == tr.Row0 || sym == tr.Row1 || sym == tr.Row2 || sym == tr.Row3) {
+        return true;
+    }
+    return sym == tr.Row4 || sym == tr.Row5 || sym == tr.Row6 || sym == tr.Row7;
+}
+
+bool DtypSelfTrackIsSelfOrRow(DtypSelfTrack tr, in Text text, TextId sym) {
+    return DtypSelfTrackIsAlias(tr, text, sym) || DtypSelfTrackIsRow(tr, sym);
+}
+
+DtypSelfTrack DtypSelfTrackAddAlias(DtypSelfTrack tr, in Text text, TextId sym) {
+    if (sym == 0 || DtypSelfTrackIsAlias(tr, text, sym)) {
+        return tr;
+    }
+    DtypSelfTrack res = tr;
+    if (res.Alias0 == 0) {
+        res.Alias0 = sym;
+    } else if (res.Alias1 == 0) {
+        res.Alias1 = sym;
+    } else if (res.Alias2 == 0) {
+        res.Alias2 = sym;
+    } else if (res.Alias3 == 0) {
+        res.Alias3 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+DtypSelfTrack DtypSelfTrackAddRow(DtypSelfTrack tr, TextId sym) {
+    if (sym == 0 || DtypSelfTrackIsRow(tr, sym)) {
+        return tr;
+    }
+    DtypSelfTrack res = tr;
+    if (res.Row0 == 0) {
+        res.Row0 = sym;
+    } else if (res.Row1 == 0) {
+        res.Row1 = sym;
+    } else if (res.Row2 == 0) {
+        res.Row2 = sym;
+    } else if (res.Row3 == 0) {
+        res.Row3 = sym;
+    } else if (res.Row4 == 0) {
+        res.Row4 = sym;
+    } else if (res.Row5 == 0) {
+        res.Row5 = sym;
+    } else if (res.Row6 == 0) {
+        res.Row6 = sym;
+    } else if (res.Row7 == 0) {
+        res.Row7 = sym;
+    } else {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+bool DtypIsReadOnlyRegionMethod(str m) {
+    if (
+        StrEq(m, "TryGet")
+        || StrEq(m, "TryGetAt")
+        || StrEq(m, "TryGetSlot")
+        || StrEq(m, "Get")
+        || StrEq(m, "GetAt")
+        || StrEq(m, "Contains")
+        || StrEq(m, "IsAlive")
+        || StrEq(m, "IsValid")
+        || StrEq(m, "LiveCount")
+    ) {
+        return true;
+    }
+    return StrEq(m, "Capacity") || StrEq(m, "Count") || StrEq(m, "Len") || StrEq(m, "IsEmpty") || StrEq(m, "ReadOnlyColumnSpan") || StrEq(m, "ColumnReadOnlySpan") || StrEq(m, "Sum") || StrEq(m, "Find");
+}
+
+bool DtypExprIsSelfAlias(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsAlias(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool DtypExprIsSelfOrRowVar(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsSelfOrRow(tr, text, e.Sym);
+        }
+        if (e.Tag == ExprsTag.MoveExpr) {
+            cur = e.InnerExpr;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return false;
+}
+
+bool DtypExprRootIsSelfOrRow(
+    in Exprs exprs,
+    in Text text,
+    DtypSelfTrack tr,
+    u32 exprSlot,
+    bool includeRows,
+) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            if (DtypSelfTrackIsAlias(tr, text, e.Sym)) {
+                return true;
+            }
+            if (includeRows && DtypSelfTrackIsRow(tr, e.Sym)) {
+                return true;
+            }
+            return false;
+        }
+        if (e.Tag == ExprsTag.Field || e.Tag == ExprsTag.OptField) {
+            cur = e.BaseExpr;
+        } else if (e.Tag == ExprsTag.IndexExpr) {
+            cur = e.LhsExpr;
+        } else if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+        } else if (e.Tag == ExprsTag.Call) {
+            u32 nextCur = u32.MaxValue;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    nextCur = ce.BaseExpr;
+                }
+            }
+            cur = nextCur;
+        } else {
+            return false;
+        }
+        steps = AddU32(steps, 1);
+    }
+    return cur != u32.MaxValue;
+}
+
+bool DtypExprYieldsSelfRow(in Exprs exprs, in Text text, DtypSelfTrack tr, u32 exprSlot) {
+    u32 cur = exprSlot;
+    u32 steps = 0;
+    while (cur != u32.MaxValue && steps < 16) {
+        if (!exprs.TryGetAt(cur, out var e)) {
+            return false;
+        }
+        if (e.Tag == ExprsTag.MoveExpr || e.Tag == ExprsTag.TryOp) {
+            cur = e.InnerExpr;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        if (e.Tag == ExprsTag.Ident) {
+            return DtypSelfTrackIsRow(tr, e.Sym);
+        }
+        if (e.Tag == ExprsTag.IndexExpr) {
+            return DtypExprRootIsSelfOrRow(exprs, text, tr, e.LhsExpr, true);
+        }
+        if (e.Tag == ExprsTag.Call) {
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        StrEq(m, "Get")
+                        || StrEq(m, "GetAt")
+                        || StrEq(m, "TryGet")
+                        || StrEq(m, "TryGetAt")
+                        || StrEq(m, "TryGetSlot")
+                        || StrEq(m, "TryGetMut")
+                    ) {
+                        return DtypExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+bool DtypHelperParamIsIn(
+    in Decls decls,
+    in Params params,
+    Text text,
+    TextId calleeSym,
+    u32 argIdx,
+) {
+    if (calleeSym == 0) {
+        return false;
+    }
+    if (StrEq(text.Get(calleeSym), "DynPack")) {
+        return true;
+    }
+    u32 fnSlot = DtypFindFnDecl(decls, text, calleeSym);
+    if (fnSlot == u32.MaxValue) {
+        return false;
+    }
+    u32 pCur = u32.MaxValue;
+    if (decls.TryGetAt(fnSlot, out var fd)) {
+        if (fd.Tag == DeclsTag.FnDecl) {
+            pCur = fd.ParamFirst;
+        }
+    }
+    u32 idx = 0;
+    while (pCur != u32.MaxValue && idx < 64) {
+        if (!params.TryGetAt(pCur, out var p)) {
+            return false;
+        }
+        if (idx == argIdx) {
+            return p.IsIn == 1 || p.ParamMode == 1;
+        }
+        pCur = p.NextParam;
+        idx = AddU32(idx, 1);
+    }
+    return false;
+}
+
+DtypSelfTrack DtypCollectSelfTrackExpr(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    DtypSelfTrack tr,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return tr;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        DtypSelfTrack ov = tr;
+        ov.Overflowed = 1;
+        return ov;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return tr;
+    }
+    DtypSelfTrack res = tr;
+    u32 childA = u32.MaxValue;
+    u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 armHead = u32.MaxValue;
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            bool isSelfTryGet = false;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Field) {
+                    str m = text.Get(ce.FieldName);
+                    if (
+                        (StrEq(m, "TryGet") || StrEq(m, "TryGetAt") || StrEq(m, "TryGetSlot") || StrEq(m, "TryGetMut"))
+                        && DtypExprRootIsSelfOrRow(exprs, text, res, ce.BaseExpr, true)
+                    ) {
+                        isSelfTryGet = true;
+                    }
+                }
+            }
+            childA = e.CalleeExpr;
+            u32 curA = e.ArgFirst;
+            u32 steps = 0;
+            while (curA != u32.MaxValue && steps < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                if (isSelfTryGet && al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                        if (ae.Tag == ExprsTag.OutVar && ae.Sym != 0) {
+                            res = DtypSelfTrackAddRow(res, ae.Sym);
+                        }
+                    }
+                }
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    al.ExprSlot,
+                    nextD,
+                );
+
+                curA = al.NextArg;
+                steps = AddU32(steps, 1);
+            }
+            if (curA != u32.MaxValue) {
+                res.Overflowed = 1;
+            }
+        }
+        case ExprsTag.Unary: {
+            childA = e.RhsExpr;
+        }
+        case ExprsTag.Binary: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.Field: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.OptField: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.IndexExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.BitSliceExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+            childC = e.InnerExpr;
+        }
+        case ExprsTag.OkVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.ErrVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.TryOp: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.MoveExpr: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.NumericConversion: {
+            childA = e.ConversionSource;
+        }
+        case ExprsTag.IsPat: {
+            childA = e.ScrutineeExpr;
+        }
+        case ExprsTag.StructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.AnonStructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.InterpStr: {
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.MorphExpr: {
+            childA = e.BaseExpr;
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.SwitchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.MatchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.LambdaExpr: {
+            if ((e.ExprFlags & 1) != 0) {
+                res = DtypCollectSelfTrackStmts(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    e.InnerExpr,
+                    nextD,
+                );
+            } else {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    e.InnerExpr,
+                    nextD,
+                );
+            }
+        }
+        case ExprsTag.Query: {
+            childA = e.SourceExpr;
+            childB = e.WhereBody;
+            childC = e.AggBody;
+            childD = e.JoinPred;
+            if (DtypExprRootIsSelfOrRow(exprs, text, res, e.SourceExpr, true)) {
+                if (e.WhereParam != 0) {
+                    res = DtypSelfTrackAddRow(res, e.WhereParam);
+                }
+                if (e.AggParam != 0) {
+                    res = DtypSelfTrackAddRow(res, e.AggParam);
+                }
+            }
+        }
+        default: {
+        }
+    }
+
+    if (childA != u32.MaxValue) {
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childA, nextD);
+    }
+    if (childB != u32.MaxValue) {
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childB, nextD);
+    }
+    if (childC != u32.MaxValue) {
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childC, nextD);
+    }
+    if (childD != u32.MaxValue) {
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, childD, nextD);
+    }
+    u32 curF = argHead;
+    u32 fSteps = 0;
+    while (curF != u32.MaxValue && fSteps < 64) {
+        if (!args.TryGetAt(curF, out var fl)) {
+            break;
+        }
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, fl.ExprSlot, nextD);
+        curF = fl.NextArg;
+        fSteps = AddU32(fSteps, 1);
+    }
+    if (curF != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    u32 curArm = armHead;
+    u32 aSteps = 0;
+    while (curArm != u32.MaxValue && aSteps < 64) {
+        if (!arms.TryGetAt(curArm, out var arm)) {
+            break;
+        }
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.PatExpr, nextD);
+        res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.BodyFirst, nextD);
+        curArm = arm.NextArm;
+        aSteps = AddU32(aSteps, 1);
+    }
+    if (curArm != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+DtypSelfTrack DtypCollectSelfTrackStmts(
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Text text,
+    DtypSelfTrack tr,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (firstStmt == u32.MaxValue) {
+        return tr;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        DtypSelfTrack ov = tr;
+        ov.Overflowed = 1;
+        return ov;
+    }
+    DtypSelfTrack res = tr;
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    u32 nextD = AddU32(depth, 1);
+    while (cur != u32.MaxValue && steps < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        u32 exA = u32.MaxValue;
+        u32 exB = u32.MaxValue;
+        u32 stA = u32.MaxValue;
+        u32 stB = u32.MaxValue;
+        u32 stC = u32.MaxValue;
+        u32 armHead = u32.MaxValue;
+        switch (s.Tag) {
+            case StmtsTag.VarDecl: {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.VarName != 0 && s.InitExpr != u32.MaxValue) {
+                    if (DtypExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddAlias(res, text, s.VarName);
+                    } else if (DtypExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddRow(res, s.VarName);
+                    }
+                }
+            }
+            case StmtsTag.Assign: {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.TargetExpr,
+                    nextD,
+                );
+
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.ValueExpr,
+                    nextD,
+                );
+
+                if (s.TargetExpr != u32.MaxValue && s.ValueExpr != u32.MaxValue) {
+                    if (exprs.TryGetAt(s.TargetExpr, out var te)) {
+                        if (te.Tag == ExprsTag.Ident && te.Sym != 0) {
+                            if (DtypExprIsSelfAlias(exprs, text, res, s.ValueExpr)) {
+                                res = DtypSelfTrackAddAlias(res, text, te.Sym);
+                            } else if (DtypExprYieldsSelfRow(exprs, text, res, s.ValueExpr)) {
+                                res = DtypSelfTrackAddRow(res, te.Sym);
+                            }
+                        }
+                    }
+                }
+            }
+            case StmtsTag.ExprStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.CheckStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.ReturnStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.FailStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.IfStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhenStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhileStmt: {
+                exA = s.CondExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.ForStmt: {
+                if (s.InitStmt != u32.MaxValue) {
+                    res = DtypCollectSelfTrackStmts(
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        res,
+                        s.InitStmt,
+                        nextD,
+                    );
+                }
+
+                exA = s.CondExpr;
+                stA = s.StepStmt;
+                stB = s.BodyFirst;
+            }
+            case StmtsTag.ForeachStmt: {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.RegionExpr,
+                    nextD,
+                );
+
+                if (
+                    s.LoopVar != 0
+                    && DtypExprRootIsSelfOrRow(exprs, text, res, s.RegionExpr, true)
+                ) {
+                    res = DtypSelfTrackAddRow(res, s.LoopVar);
+                }
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.RangeForStmt: {
+                exA = s.CondExpr;
+                exB = s.ValueExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.WithStmt: {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.LoopVar != 0 && s.InitExpr != u32.MaxValue) {
+                    if (DtypExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddAlias(res, text, s.LoopVar);
+                    } else if (DtypExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddRow(res, s.LoopVar);
+                    }
+                }
+                stA = s.BodyFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.MustElseStmt: {
+                res = DtypCollectSelfTrackExpr(
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    res,
+                    s.InitExpr,
+                    nextD,
+                );
+
+                if (s.LoopVar != 0 && s.InitExpr != u32.MaxValue) {
+                    if (DtypExprIsSelfAlias(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddAlias(res, text, s.LoopVar);
+                    } else if (DtypExprYieldsSelfRow(exprs, text, res, s.InitExpr)) {
+                        res = DtypSelfTrackAddRow(res, s.LoopVar);
+                    }
+                }
+                stA = s.ElseFirst;
+            }
+            case StmtsTag.SwitchStmt: {
+                exA = s.ScrutineeExpr;
+                armHead = s.ArmFirst;
+            }
+            case StmtsTag.ParallelStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.DeferStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.SnapshotStmt: {
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.HandleStmt: {
+                exA = s.ExprSlot;
+                stA = s.BodyFirst;
+            }
+            default: {
+            }
+        }
+
+        if (exA != u32.MaxValue) {
+            res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, exA, nextD);
+        }
+        if (exB != u32.MaxValue) {
+            res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, exB, nextD);
+        }
+        if (stA != u32.MaxValue) {
+            res = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stA, nextD);
+        }
+        if (stB != u32.MaxValue) {
+            res = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stB, nextD);
+        }
+        if (stC != u32.MaxValue) {
+            res = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, res, stC, nextD);
+        }
+        u32 curArm = armHead;
+        u32 aSteps = 0;
+        while (curArm != u32.MaxValue && aSteps < 64) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            res = DtypCollectSelfTrackExpr(args, arms, stmts, exprs, text, res, arm.PatExpr, nextD);
+
+            res = DtypCollectSelfTrackStmts(
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                res,
+                arm.BodyFirst,
+                nextD,
+            );
+
+            curArm = arm.NextArm;
+            aSteps = AddU32(aSteps, 1);
+        }
+        if (curArm != u32.MaxValue) {
+            res.Overflowed = 1;
+        }
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+    if (cur != u32.MaxValue) {
+        res.Overflowed = 1;
+    }
+    return res;
+}
+
+bool DtypExprMutatesSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    DtypSelfTrack tr,
+    u32 exprSlot,
+    u32 depth,
+) {
+    if (exprSlot == u32.MaxValue) {
+        return false;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        return true;
+    }
+    if (!exprs.TryGetAt(exprSlot, out var e)) {
+        return false;
+    }
+    u32 childA = u32.MaxValue;
+    u32 childB = u32.MaxValue;
+    u32 childC = u32.MaxValue;
+    u32 childD = u32.MaxValue;
+    u32 argHead = u32.MaxValue;
+    u32 armHead = u32.MaxValue;
+    u32 nextD = AddU32(depth, 1);
+    switch (e.Tag) {
+        case ExprsTag.Call: {
+            TextId freeCalleeSym = 0;
+            bool isSelfTryGet = false;
+            if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
+                if (ce.Tag == ExprsTag.Ident) {
+                    freeCalleeSym = ce.Sym;
+                } else if (ce.Tag == ExprsTag.Field) {
+                    if (DtypExprRootIsSelfOrRow(exprs, text, tr, ce.BaseExpr, true)) {
+                        str mn = text.Get(ce.FieldName);
+                        if (!DtypIsReadOnlyRegionMethod(mn)) {
+                            return true;
+                        }
+                        if (
+                            StrEq(mn, "TryGet")
+                            || StrEq(mn, "TryGetAt")
+                            || StrEq(mn, "TryGetSlot")
+                        ) {
+                            isSelfTryGet = true;
+                        }
+                    }
+                }
+            }
+            childA = e.CalleeExpr;
+            u32 curA = e.ArgFirst;
+            u32 aIdx = 0;
+            while (curA != u32.MaxValue && aIdx < 64) {
+                if (!args.TryGetAt(curA, out var al)) {
+                    break;
+                }
+                bool handledOutRow = false;
+                if (al.ExprSlot != u32.MaxValue) {
+                    if (exprs.TryGetAt(al.ExprSlot, out var oe)) {
+                        if (oe.Tag == ExprsTag.OutVar) {
+                            if (isSelfTryGet) {
+                                handledOutRow = true;
+                            } else if (DtypSelfTrackIsSelfOrRow(tr, text, oe.Sym)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                if (!handledOutRow) {
+                    if (
+                        al.ArgFlags == 1
+                        && DtypExprRootIsSelfOrRow(exprs, text, tr, al.ExprSlot, true)
+                    ) {
+                        return true;
+                    }
+                    if (DtypExprIsSelfOrRowVar(exprs, text, tr, al.ExprSlot)) {
+                        if (!DtypHelperParamIsIn(decls, params, text, freeCalleeSym, aIdx)) {
+                            return true;
+                        }
+                    }
+                    if (DtypExprMutatesSelf(
+                        decls,
+                        params,
+                        args,
+                        arms,
+                        stmts,
+                        exprs,
+                        text,
+                        tr,
+                        al.ExprSlot,
+                        nextD,
+                    )) {
+                        return true;
+                    }
+                }
+                curA = al.NextArg;
+                aIdx = AddU32(aIdx, 1);
+            }
+            if (curA != u32.MaxValue) {
+                return true;
+            }
+        }
+        case ExprsTag.Unary: {
+            childA = e.RhsExpr;
+        }
+        case ExprsTag.Binary: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.Field: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.OptField: {
+            childA = e.BaseExpr;
+        }
+        case ExprsTag.IndexExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.TryFallbackExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+        }
+        case ExprsTag.BitSliceExpr: {
+            childA = e.LhsExpr;
+            childB = e.RhsExpr;
+            childC = e.InnerExpr;
+        }
+        case ExprsTag.OkVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.ErrVal: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.TryOp: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.MoveExpr: {
+            childA = e.InnerExpr;
+        }
+        case ExprsTag.NumericConversion: {
+            childA = e.ConversionSource;
+        }
+        case ExprsTag.IsPat: {
+            childA = e.ScrutineeExpr;
+        }
+        case ExprsTag.StructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.AnonStructLit: {
+            argHead = e.FieldFirst;
+        }
+        case ExprsTag.InterpStr: {
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.MorphExpr: {
+            if (DtypExprRootIsSelfOrRow(exprs, text, tr, e.BaseExpr, true)) {
+                return true;
+            }
+            childA = e.BaseExpr;
+            argHead = e.ArgFirst;
+        }
+        case ExprsTag.SwitchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.MatchExpr: {
+            childA = e.ScrutineeExpr;
+            armHead = e.ArgFirst;
+        }
+        case ExprsTag.LambdaExpr: {
+            if ((e.ExprFlags & 1) != 0) {
+                return DtypStmtsMutateSelf(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    tr,
+                    e.InnerExpr,
+                    nextD,
+                );
+            }
+
+            return DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                e.InnerExpr,
+                nextD,
+            );
+        }
+        case ExprsTag.Query: {
+            childA = e.SourceExpr;
+            childB = e.WhereBody;
+            childC = e.AggBody;
+            childD = e.JoinPred;
+        }
+        default: {
+        }
+    }
+
+    if (childA != u32.MaxValue) {
+        if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childA, nextD)) {
+            return true;
+        }
+    }
+    if (childB != u32.MaxValue) {
+        if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childB, nextD)) {
+            return true;
+        }
+    }
+    if (childC != u32.MaxValue) {
+        if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childC, nextD)) {
+            return true;
+        }
+    }
+    if (childD != u32.MaxValue) {
+        if (DtypExprMutatesSelf(decls, params, args, arms, stmts, exprs, text, tr, childD, nextD)) {
+            return true;
+        }
+    }
+    u32 curF = argHead;
+    u32 fSteps = 0;
+    while (curF != u32.MaxValue && fSteps < 64) {
+        if (!args.TryGetAt(curF, out var fl)) {
+            break;
+        }
+        if (DtypExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            fl.ExprSlot,
+            nextD,
+        )) {
+            return true;
+        }
+        curF = fl.NextArg;
+        fSteps = AddU32(fSteps, 1);
+    }
+    if (curF != u32.MaxValue) {
+        return true;
+    }
+    u32 curArm = armHead;
+    u32 aSteps = 0;
+    while (curArm != u32.MaxValue && aSteps < 64) {
+        if (!arms.TryGetAt(curArm, out var arm)) {
+            break;
+        }
+        if (DtypExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            arm.PatExpr,
+            nextD,
+        )) {
+            return true;
+        }
+        if (DtypExprMutatesSelf(
+            decls,
+            params,
+            args,
+            arms,
+            stmts,
+            exprs,
+            text,
+            tr,
+            arm.BodyFirst,
+            nextD,
+        )) {
+            return true;
+        }
+        curArm = arm.NextArm;
+        aSteps = AddU32(aSteps, 1);
+    }
+    if (curArm != u32.MaxValue) {
+        return true;
+    }
+    return false;
+}
+
+bool DtypStmtsMutateSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    DtypSelfTrack tr,
+    u32 firstStmt,
+    u32 depth,
+) {
+    if (firstStmt == u32.MaxValue) {
+        return false;
+    }
+    if (tr.Overflowed != 0 || depth >= 16) {
+        return true;
+    }
+    u32 cur = firstStmt;
+    u32 steps = 0;
+    u32 nextD = AddU32(depth, 1);
+    while (cur != u32.MaxValue && steps < 256) {
+        if (!stmts.TryGetAt(cur, out var s)) {
+            break;
+        }
+        if ((s.StmtFlags & 2) != 0 || s.Tag == StmtsTag.GhostBlock) {
+            cur = s.NextStmt;
+            steps = AddU32(steps, 1);
+            continue;
+        }
+        u32 exA = u32.MaxValue;
+        u32 exB = u32.MaxValue;
+        u32 stA = u32.MaxValue;
+        u32 stB = u32.MaxValue;
+        u32 stC = u32.MaxValue;
+        u32 armHead = u32.MaxValue;
+        switch (s.Tag) {
+            case StmtsTag.Assign: {
+                if (DtypExprRootIsSelfOrRow(exprs, text, tr, s.TargetExpr, true)) {
+                    return true;
+                }
+                exA = s.TargetExpr;
+                exB = s.ValueExpr;
+            }
+            case StmtsTag.VarDecl: {
+                exA = s.InitExpr;
+            }
+            case StmtsTag.ExprStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.CheckStmt: {
+                exA = s.ExprSlot;
+            }
+            case StmtsTag.ReturnStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.FailStmt: {
+                exA = s.ValueExpr;
+            }
+            case StmtsTag.IfStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhenStmt: {
+                exA = s.CondExpr;
+                stA = s.ThenFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.WhileStmt: {
+                exA = s.CondExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.ForStmt: {
+                exA = s.CondExpr;
+                stA = s.InitStmt;
+                stB = s.StepStmt;
+                stC = s.BodyFirst;
+            }
+            case StmtsTag.ForeachStmt: {
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.RangeForStmt: {
+                exA = s.CondExpr;
+                exB = s.ValueExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.WithStmt: {
+                exA = s.InitExpr;
+                stA = s.BodyFirst;
+                stB = s.ElseFirst;
+            }
+            case StmtsTag.MustElseStmt: {
+                exA = s.InitExpr;
+                stA = s.ElseFirst;
+            }
+            case StmtsTag.SwitchStmt: {
+                exA = s.ScrutineeExpr;
+                armHead = s.ArmFirst;
+            }
+            case StmtsTag.ParallelStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.DeferStmt: {
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.SnapshotStmt: {
+                if (DtypExprRootIsSelfOrRow(exprs, text, tr, s.RegionExpr, true)) {
+                    return true;
+                }
+                exA = s.RegionExpr;
+                stA = s.BodyFirst;
+            }
+            case StmtsTag.HandleStmt: {
+                exA = s.ExprSlot;
+                stA = s.BodyFirst;
+            }
+            default: {
+            }
+        }
+
+        if (exA != u32.MaxValue) {
+            if (DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                exA,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (exB != u32.MaxValue) {
+            if (DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                exB,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stA != u32.MaxValue) {
+            if (DtypStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stA,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stB != u32.MaxValue) {
+            if (DtypStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stB,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        if (stC != u32.MaxValue) {
+            if (DtypStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                stC,
+                nextD,
+            )) {
+                return true;
+            }
+        }
+        u32 curArm = armHead;
+        u32 aSteps = 0;
+        while (curArm != u32.MaxValue && aSteps < 64) {
+            if (!arms.TryGetAt(curArm, out var arm)) {
+                break;
+            }
+            if (DtypExprMutatesSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                arm.PatExpr,
+                nextD,
+            )) {
+                return true;
+            }
+            if (DtypStmtsMutateSelf(
+                decls,
+                params,
+                args,
+                arms,
+                stmts,
+                exprs,
+                text,
+                tr,
+                arm.BodyFirst,
+                nextD,
+            )) {
+                return true;
+            }
+            curArm = arm.NextArm;
+            aSteps = AddU32(aSteps, 1);
+        }
+        if (curArm != u32.MaxValue) {
+            return true;
+        }
+        cur = s.NextStmt;
+        steps = AddU32(steps, 1);
+    }
+    return cur != u32.MaxValue;
+}
+
+bool DtypDynMethodMutatesSelf(
+    in Decls decls,
+    in Params params,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    Text text,
+    TextId protoSym,
+    TextId methodSym,
+) {
+    TextId baseProto = DtypStripQualSym(text, protoSym);
+    u32 i = 0;
+    while (i < decls.LiveCount) {
+        if (decls.TryGetAt(i, out var d)) {
+            if (
+                d.Tag == DeclsTag.FnDecl
+                && d.Name == methodSym
+                && d.ImplTarget != 0
+                && d.ImplInterface != 0
+                && DtypStripQualSym(text, d.ImplInterface) == baseProto
+            ) {
+                if (d.ParamFirst != u32.MaxValue) {
+                    if (params.TryGetAt(d.ParamFirst, out var p0)) {
+                        if (StrEq(text.Get(p0.Name), "self") && p0.ParamMode == 2) {
+                            return true;
+                        }
+                    }
+                }
+                DtypSelfTrack tr = DtypEmptySelfTrack();
+                tr = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+                tr = DtypCollectSelfTrackStmts(args, arms, stmts, exprs, text, tr, d.BodyFirst, 0);
+                if (tr.Overflowed != 0) {
+                    return true;
+                }
+                if (DtypStmtsMutateSelf(
+                    decls,
+                    params,
+                    args,
+                    arms,
+                    stmts,
+                    exprs,
+                    text,
+                    tr,
+                    d.BodyFirst,
+                    0,
+                )) {
+                    return true;
+                }
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return false;
+}
+
+DtypTy DtypCheckDynMethodCall(
+    DtypTy recvTy,
+    TextId methodSym,
+    u32 argFirst,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    u32 ifaceSlot = DtypFindInterfaceDecl(decls, text, recvTy.Name);
+    if (ifaceSlot == u32.MaxValue) {
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypUnknownTy();
+    }
+    u32 foundMSlot = u32.MaxValue;
+    if (decls.TryGetAt(ifaceSlot, out var iface)) {
+        u32 curM = iface.MemberFirst;
+        u32 mSteps = 0;
+        while (curM != u32.MaxValue && mSteps < 256) {
+            if (!members.TryGetAt(curM, out var mm)) {
+                break;
+            }
+            if ((mm.MemberFlags & 256) != 0 && mm.Name == methodSym) {
+                foundMSlot = curM;
+                break;
+            }
+            curM = mm.NextMember;
+            mSteps = AddU32(mSteps, 1);
+        }
+    }
+    if (foundMSlot == u32.MaxValue) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "method `",
+            methodSym,
+            "` is not declared on `Dyn` interface",
+            "call only methods declared on the `Dyn<Proto, @G>` interface",
+            "replace with a method declared on the interface",
+        );
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return DtypUnknownTy();
+    }
+
+    u32 mParamFirst = u32.MaxValue;
+    u32 mRetTySlot = u32.MaxValue;
+    TextId mRetTyName = 0;
+    if (members.TryGetAt(foundMSlot, out var fm)) {
+        mParamFirst = fm.ExprSlot;
+        mRetTySlot = fm.TypeSlot;
+        mRetTyName = fm.TypeName;
+    }
+
+    // Mutating Dyn method cannot be invoked while an implementing backing region is read-only `in` (DK-E306)
+    if (DtypDynMethodMutatesSelf(
+        decls,
+        params,
+        args,
+        arms,
+        stmts,
+        exprs,
+        text,
+        recvTy.Name,
+        methodSym,
+    )) {
+        u32 locLen = 0;
+        if (st.TryGetAt(0, out var curSt)) {
+            locLen = curSt.LocLen;
+        }
+        u32 li = 0;
+        while (li < locLen && li < locals.LiveCount) {
+            if (locals.TryGetAt(li, out var loc)) {
+                if (
+                    loc.Depth > 0
+                    && (loc.Kind == 14 || loc.Kind == 13)
+                    && loc.TypeName != 0
+                    && (loc.Flags & 4) != 0
+                    && DtypRegionImplementsIface(decls, text, recvTy.Name, loc.TypeName)
+                ) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E306",
+                        "effects",
+                        line,
+                        "cannot invoke mutating `Dyn` method `",
+                        methodSym,
+                        "` on read-only `in` backing region",
+                        "pass the implementing backing region without `in` when calling a mutating `Dyn` method",
+                        "remove `in` from the backing region parameter",
+                    );
+
+                    break;
+                }
+            }
+            li = AddU32(li, 1);
+        }
+    }
+
+    // Count declared interface method params and call args
+    u32 ifaceParamCount = 0;
+    u32 pScan = mParamFirst;
+    while (pScan != u32.MaxValue && ifaceParamCount < 64) {
+        if (!params.TryGetAt(pScan, out var pp)) {
+            break;
+        }
+        ifaceParamCount = AddU32(ifaceParamCount, 1);
+        pScan = pp.NextParam;
+    }
+    u32 callArgCount = 0;
+    u32 aScan = argFirst;
+    while (aScan != u32.MaxValue && callArgCount < 64) {
+        if (!args.TryGetAt(aScan, out var aa)) {
+            break;
+        }
+        callArgCount = AddU32(callArgCount, 1);
+        aScan = aa.NextArg;
+    }
+
+    u32 paramWalk = mParamFirst;
+    u32 expectedArgCount = ifaceParamCount;
+    if (
+        ifaceParamCount > 0
+        && AddU32(callArgCount, 1) == ifaceParamCount
+        && DtypParamIsHandleOrSelf(params, typeNodes, text, mParamFirst)
+    ) {
+        expectedArgCount = SubU32(ifaceParamCount, 1);
+        if (params.TryGetAt(mParamFirst, out var p0)) {
+            paramWalk = p0.NextParam;
+        }
+    }
+
+    if (callArgCount != expectedArgCount) {
+        DtypEmitErrSym(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "wrong argument count in `Dyn` interface method call `",
+            methodSym,
+            "`",
+            "pass the exact number of arguments declared by the interface method",
+            "align call arguments with the interface method signature",
+        );
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+    } else {
+        u32 curA = argFirst;
+        u32 curP = paramWalk;
+        u32 steps = 0;
+        while (curA != u32.MaxValue && curP != u32.MaxValue && steps < 64) {
+            if (!args.TryGetAt(curA, out var al)) {
+                break;
+            }
+            if (!params.TryGetAt(curP, out var pm)) {
+                break;
+            }
+            DtypTy pWant = DtypResolveTypeNode(
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                pm.TypeSlot,
+                pm.TypeName,
+                line,
+                0,
+            );
+
+            DtypTy aGot = DtypCheckExpr(
+                al.ExprSlot,
+                pWant,
+                decls,
+                params,
+                members,
+                args,
+                arms,
+                stmts,
+                exprs,
+                attrs,
+                typeNodes,
+                contracts,
+                consts,
+                aliases,
+                locals,
+                lvals,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+                AddU32(depth, 1),
+            );
+
+            u32 prevErrs = 0;
+            if (st.TryGetAt(0, out var stPre)) {
+                prevErrs = stPre.ErrorCount;
+            }
+            DtypCheckAssignCompat(
+                pWant,
+                aGot,
+                al.ExprSlot,
+                line,
+                exprs,
+                decls,
+                typeNodes,
+                aliases,
+                gparams,
+                udecls,
+                dims,
+                text,
+                st,
+                diags,
+            );
+
+            u32 postErrs = 0;
+            if (st.TryGetAt(0, out var stPost)) {
+                postErrs = stPost.ErrorCount;
+            }
+            if (postErrs > prevErrs && pWant.Kind != 25 && aGot.Kind != 25) {
+                DtypEmitErrSym(
+                    st,
+                    diags,
+                    text,
+                    "DK-E307",
+                    "interface",
+                    line,
+                    "argument type mismatch in `Dyn` interface method call `",
+                    methodSym,
+                    "`",
+                    "ensure argument types match the interface method signature",
+                    "align argument types with the interface declaration",
+                );
+            }
+
+            curA = al.NextArg;
+            curP = pm.NextParam;
+            steps = AddU32(steps, 1);
+        }
+    }
+
+    return DtypResolveTypeNode(
+        decls,
+        typeNodes,
+        aliases,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        mRetTySlot,
+        mRetTyName,
+        line,
+        0,
+    );
+}
+
+DtypTy DtypCheckDynPackCall(
+    u32 dynTypeSlot,
+    DtypTy expected,
+    u32 argFirst,
+    u32 argCount,
+    u32 line,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    DtypConsts consts,
+    in DtypAliases aliases,
+    DtypLocals locals,
+    DtypLocalVals lvals,
+    in DtypGenericParams gparams,
+    DtypUnitDecls udecls,
+    DtypDimPool dims,
+    Text text,
+    DtypState st,
+    Diagnostics diags,
+    u32 depth,
+) {
+    DtypTy targetDyn = DtypUnknownTy();
+    if (dynTypeSlot != u32.MaxValue) {
+        targetDyn = DtypResolveTypeNode(
+            decls,
+            typeNodes,
+            aliases,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            dynTypeSlot,
+            0,
+            line,
+            0,
+        );
+    } else if (expected.Kind == 25) {
+        targetDyn = expected;
+    } else {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "cannot infer target `Dyn<Proto, @G>` type for `DynPack(...)`",
+            "specify the target type explicitly as `DynPack<Proto, @G>(region, id)` or annotate the binding",
+            "write `DynPack<Proto, @G>(region, id)`",
+        );
+    }
+
+    if (argCount != 2) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "`DynPack` requires exactly 2 arguments: `(regionVar, idExpr)`",
+            "pass the backing bounded region and an unforgeable `Id<R>` handle",
+            "call `DynPack<Proto, @G>(region, id)`",
+        );
+
+        DtypCheckArgsList(
+            argFirst,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            AddU32(depth, 1),
+        );
+
+        return targetDyn;
+    }
+
+    u32 a0Slot = u32.MaxValue;
+    u32 a1Slot = u32.MaxValue;
+    if (argFirst != u32.MaxValue) {
+        if (args.TryGetAt(argFirst, out var al0)) {
+            a0Slot = al0.ExprSlot;
+            if (al0.NextArg != u32.MaxValue) {
+                if (args.TryGetAt(al0.NextArg, out var al1)) {
+                    a1Slot = al1.ExprSlot;
+                }
+            }
+        }
+    }
+
+    DtypTy regTy = DtypCheckExpr(
+        a0Slot,
+        DtypUnknownTy(),
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    DtypTy idTy = DtypCheckExpr(
+        a1Slot,
+        DtypUnknownTy(),
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        consts,
+        aliases,
+        locals,
+        lvals,
+        gparams,
+        udecls,
+        dims,
+        text,
+        st,
+        diags,
+        AddU32(depth, 1),
+    );
+
+    if (regTy.Kind != 14 || regTy.Name == 0) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E307",
+            "interface",
+            line,
+            "first argument to `DynPack` must be a bounded region implementing the target interface",
+            "pass a declared bounded `region` variable implementing `Proto`",
+            "pass a bounded region variable",
+        );
+    } else {
+        if (!DtypRegionIsBounded(decls, attrs, text, regTy.Name)) {
+            DtypEmitErrSym(
+                st,
+                diags,
+                text,
+                "DK-E307",
+                "interface",
+                line,
+                "cannot pack unbounded/resizable region `",
+                regTy.Name,
+                "` into `Dyn<Proto, @G>`; region must be `[Static]`/bounded",
+                "remove `[Resizable]`/`[Dynamic]` or use a fixed-capacity `[Static]` region",
+                "make the backing region fixed-capacity `[Static]`",
+            );
+        }
+
+        if (targetDyn.Kind == 25 && targetDyn.Name != 0) {
+            if (DtypFindInterfaceDecl(decls, text, targetDyn.Name) != u32.MaxValue) {
+                if (!DtypRegionImplementsIface(decls, text, targetDyn.Name, regTy.Name)) {
+                    DtypEmitErrSym(
+                        st,
+                        diags,
+                        text,
+                        "DK-E307",
+                        "interface",
+                        line,
+                        "region `",
+                        regTy.Name,
+                        "` does not implement the target `Dyn` interface",
+                        "add `implement Proto for Region { ... }` for the packed region",
+                        "implement the interface on the backing region",
+                    );
+                }
+            }
+        }
+    }
+
+    if (idTy.Kind == 3 || idTy.Kind == 19 || idTy.Kind == 4 || idTy.Kind == 20) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "cannot forge `Dyn<Proto, @G>` from an integer; pass an unforgeable `Id<R>` handle",
+            "mint an `Id<R>` from `region.Spawn()` and pass it to `DynPack<Proto, @G>(region, id)`",
+            "pass a region-minted `Id<R>` handle",
+        );
+    } else if (idTy.Kind != 10 && idTy.Kind != 0) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "second argument to `DynPack` must be an unforgeable `Id<R>` handle",
+            "pass a handle returned by `region.Spawn()` or `region.TrySpawn()`",
+            "pass a valid `Id<R>` handle",
+        );
+    } else if (
+        idTy.Kind == 10
+        && regTy.Kind == 14
+        && idTy.Name != 0
+        && regTy.Name != 0
+        && idTy.Name != regTy.Name
+    ) {
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E303",
+            "type",
+            line,
+            "handle region mismatch in `DynPack`: `Id<Other>` does not match packed region",
+            "pass an `Id<R>` belonging to the packed region `R`",
+            "use a handle from the matching region",
+        );
+    }
+
+    return targetDyn;
+}
+
 DtypTy DtypCheckMethodCall(
     u32 baseExprSlot,
     TextId methodSym,
@@ -6444,6 +8753,52 @@ DtypTy DtypCheckMethodCall(
     );
 
     str mStr = text.Get(methodSym);
+
+    // Bounded slab-backed `Dyn<Proto, @G>` method dispatch check (DK-E307 / DK-E328)
+    if (recvTy.Kind == 25) {
+        if (StrEq(mStr, "ProvenTo") || StrEq(mStr, "ClampTo") || StrEq(mStr, "TryTo")) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E328",
+                "type",
+                line,
+                "cannot convert unforgeable `Dyn<Proto, @G>` handle via numeric conversion",
+                "`Dyn<Proto, @G>` handles are opaque and unforgeable; numeric conversions are forbidden",
+                "remove the numeric conversion on the `Dyn` handle",
+            );
+
+            return DtypUnknownTy();
+        }
+        return DtypCheckDynMethodCall(
+            recvTy,
+            methodSym,
+            argFirst,
+            line,
+            decls,
+            params,
+            members,
+            args,
+            arms,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            consts,
+            aliases,
+            locals,
+            lvals,
+            gparams,
+            udecls,
+            dims,
+            text,
+            st,
+            diags,
+            depth,
+        );
+    }
 
     // Detect static type receiver (`Arena.Scratch`, `Text.Init`, `Region.Init`, `Wire.TryDecode`, `SliceRange.New`, `Channel<...>.Init`, `ChunkPool<...>.Init`)
     TextId baseIdentSym = 0;
@@ -7829,6 +10184,20 @@ DtypTy DtypCheckBinaryOp(
         || opK == TokenKind.DoubleFatArrow
         || opK == TokenKind.FatArrow
     ) {
+        if (lhs.Kind == 25 || rhs.Kind == 25) {
+            DtypEmitErr(
+                st,
+                diags,
+                text,
+                "DK-E328",
+                "handle",
+                line,
+                "logical operator on unforgeable `Dyn<Proto, @G>` handle is forbidden",
+                "only `==` and `!=` between `Dyn<Proto, @G>` handles of the same protocol and brand are permitted",
+                "compare `Dyn` handles with `==` or `!=` instead of `&&` / `||`",
+            );
+        }
+
         return DtypBoolTy();
     }
 
@@ -7854,6 +10223,61 @@ DtypTy DtypCheckBinaryOp(
             "arithmetic, ordering, or integer comparison on unforgeable handles is forbidden",
             "only `==` and `!=` between handles of the same region are permitted",
             "compare handles of the same region or use `.Slot`",
+        );
+
+        if (isEqOp) {
+            return DtypBoolTy();
+        }
+        return DtypUnknownTy();
+    }
+
+    // Unforgeable bounded Dyn<Proto, @G> checks in binary ops (DK-E328 / DK-E330)
+    if (lhs.Kind == 25 || rhs.Kind == 25) {
+        if (isEqOp && lhs.Kind == 25 && rhs.Kind == 25) {
+            if (
+                lhs.ErrName != 0
+                && rhs.ErrName != 0
+                && StrLen(text.Get(lhs.ErrName)) > 0
+                && StrLen(text.Get(rhs.ErrName)) > 0
+                && lhs.ErrName != rhs.ErrName
+            ) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E330",
+                    "brand",
+                    line,
+                    "cannot compare `Dyn<Proto, @A>` and `Dyn<Proto, @B>` with different brands",
+                    "compare `Dyn` handles only when they share the same `@Brand`",
+                    "align `@Brand` parameters",
+                );
+            } else if (lhs.Name != 0 && rhs.Name != 0 && lhs.Name != rhs.Name) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E303",
+                    "type",
+                    line,
+                    "cannot compare `Dyn` handles of different interfaces",
+                    "compare `Dyn` handles sharing the same interface and brand",
+                    "align `Dyn` interface types",
+                );
+            }
+
+            return DtypBoolTy();
+        }
+        DtypEmitErr(
+            st,
+            diags,
+            text,
+            "DK-E328",
+            "handle",
+            line,
+            "arithmetic, ordering, or integer comparison on unforgeable `Dyn<Proto, @G>` handle is forbidden",
+            "only `==` and `!=` between `Dyn<Proto, @G>` handles of the same interface and brand are permitted",
+            "remove arithmetic/ordering/numeric comparison on `Dyn` handle",
         );
 
         if (isEqOp) {
@@ -8488,7 +10912,15 @@ DtypTy DtypCheckExpr(
                 0,
             );
 
-            if (srcTy.Kind == 10 || tgtTy.Kind == 10) {
+            str ct = text.Get(e.ConversionTarget);
+            bool targetIsDyn = DtypStrTrimEq(ct, "Dyn") || (StrLen(ct) >= 4 && (DtypSliceEq(ct, 0, 4, "Dyn<") || DtypSliceEq(ct, 0, 4, "Dyn[")));
+            if (
+                srcTy.Kind == 10
+                || tgtTy.Kind == 10
+                || srcTy.Kind == 25
+                || tgtTy.Kind == 25
+                || targetIsDyn
+            ) {
                 DtypEmitErr(
                     st,
                     diags,
@@ -8496,9 +10928,9 @@ DtypTy DtypCheckExpr(
                     "DK-E328",
                     "handle",
                     e.Line,
-                    "cannot convert unforgeable handle via numeric conversion",
-                    "handles are unforgeable and cannot be converted to or from numeric types",
-                    "remove the numeric conversion on the handle",
+                    "cannot convert unforgeable handle or `Dyn<Proto, @G>` via numeric conversion",
+                    "handles and `Dyn<Proto, @G>` values are unforgeable and cannot be converted to or from numeric types",
+                    "remove the numeric conversion",
                 );
             }
 
@@ -8544,7 +10976,7 @@ DtypTy DtypCheckExpr(
                 AddU32(depth, 1),
             );
 
-            if (rhsTy.Kind == 10) {
+            if (rhsTy.Kind == 10 || rhsTy.Kind == 25) {
                 DtypEmitErr(
                     st,
                     diags,
@@ -8552,8 +10984,8 @@ DtypTy DtypCheckExpr(
                     "DK-E328",
                     "handle",
                     e.Line,
-                    "unary operator cannot be applied to an unforgeable handle",
-                    "handles do not support arithmetic or bitwise negation",
+                    "unary operator cannot be applied to an unforgeable handle or `Dyn<Proto, @G>`",
+                    "handles and `Dyn<Proto, @G>` do not support arithmetic or bitwise unary operators",
                     "remove the unary operator",
                 );
 
@@ -8616,6 +11048,42 @@ DtypTy DtypCheckExpr(
         case ExprsTag.Call: {
             if (exprs.TryGetAt(e.CalleeExpr, out var ce)) {
                 if (ce.Tag == ExprsTag.Field) {
+                    str mfStr = text.Get(ce.FieldName);
+                    if (
+                        ce.TypeSlot != u32.MaxValue
+                        && (StrEq(mfStr, "ProvenTo") || StrEq(mfStr, "ClampTo") || StrEq(mfStr, "TryTo"))
+                    ) {
+                        bool convDynTarget = false;
+                        if (typeNodes.TryGetAt(ce.TypeSlot, out var mtn)) {
+                            if (mtn.Kind == 15) {
+                                convDynTarget = true;
+                            } else if (mtn.ArgFirst != u32.MaxValue) {
+                                if (typeNodes.TryGetAt(mtn.ArgFirst, out var atn)) {
+                                    if (
+                                        atn.Kind == 15
+                                        || (atn.Name != 0 && StrEq(text.Get(atn.Name), "Dyn"))
+                                    ) {
+                                        convDynTarget = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (convDynTarget) {
+                            DtypEmitErr(
+                                st,
+                                diags,
+                                text,
+                                "DK-E328",
+                                "type",
+                                e.Line,
+                                "cannot forge unforgeable `Dyn<Proto, @G>` handle via numeric conversion",
+                                "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+                                "replace the numeric conversion with `DynPack<Proto, @G>(region, id)`",
+                            );
+
+                            return DtypUnknownTy();
+                        }
+                    }
                     return DtypCheckMethodCall(
                         ce.BaseExpr,
                         ce.FieldName,
@@ -8662,6 +11130,56 @@ DtypTy DtypCheckExpr(
                     }
 
                     str cname = text.Get(ce.Sym);
+                    if (StrEq(cname, "DynPack")) {
+                        u32 dynTySlot = e.TypeSlot;
+                        if (dynTySlot == u32.MaxValue) {
+                            dynTySlot = ce.TypeSlot;
+                        }
+                        return DtypCheckDynPackCall(
+                            dynTySlot,
+                            expected,
+                            e.ArgFirst,
+                            e.ArgCount,
+                            e.Line,
+                            decls,
+                            params,
+                            members,
+                            args,
+                            arms,
+                            stmts,
+                            exprs,
+                            attrs,
+                            typeNodes,
+                            contracts,
+                            consts,
+                            aliases,
+                            locals,
+                            lvals,
+                            gparams,
+                            udecls,
+                            dims,
+                            text,
+                            st,
+                            diags,
+                            depth,
+                        );
+                    }
+
+                    if (StrEq(cname, "Dyn")) {
+                        DtypEmitErr(
+                            st,
+                            diags,
+                            text,
+                            "DK-E328",
+                            "handle",
+                            e.Line,
+                            "cannot forge `Dyn<Proto, @G>` directly; use `DynPack<Proto, @G>(region, id)`",
+                            "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+                            "replace `Dyn(...)` with `DynPack<Proto, @G>(region, id)`",
+                        );
+
+                        return DtypUnknownTy();
+                    }
                     if (StrEq(cname, "Print") || StrEq(cname, "PrintLn")) {
                         if (e.ArgFirst != u32.MaxValue) {
                             if (args.TryGetAt(e.ArgFirst, out var al)) {
@@ -9090,6 +11608,21 @@ DtypTy DtypCheckExpr(
         }
         case ExprsTag.StructLit: {
             TextId sName = DtypStripQualSym(text, e.TypeName);
+            if (StrEq(text.Get(sName), "Dyn")) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    e.Line,
+                    "cannot forge `Dyn<Proto, @G>` via struct literal; use `DynPack<Proto, @G>(region, id)`",
+                    "construct `Dyn<Proto, @G>` handles exclusively via `DynPack<Proto, @G>(region, id)`",
+                    "replace struct literal with `DynPack<Proto, @G>(region, id)`",
+                );
+
+                return DtypUnknownTy();
+            }
             u32 sDecl = DtypFindStructDecl(decls, text, sName);
             u32 curF = e.FieldFirst;
             u32 steps = 0;
@@ -10375,7 +12908,21 @@ void DtypCheckStmt(
                 AddU32(depth, 1),
             );
 
-            if (rhsWant.Kind != 0) {
+            bool isCompoundAssign = (s.AssignOp != TokenKind.Assign && s.AssignOp != TokenKind.LeftArrow && s.AssignOp != TokenKind.Eof);
+
+            if (isCompoundAssign && (lhsTy.Kind == 25 || rhsTy.Kind == 25)) {
+                DtypEmitErr(
+                    st,
+                    diags,
+                    text,
+                    "DK-E328",
+                    "handle",
+                    s.Line,
+                    "compound assignment on unforgeable `Dyn<Proto, @G>` handle is forbidden",
+                    "only plain assignment (`=`), copy, equality, and interface method calls are permitted on `Dyn<Proto, @G>`",
+                    "remove compound assignment on `Dyn<Proto, @G>`",
+                );
+            } else if (rhsWant.Kind != 0) {
                 DtypCheckAssignCompat(
                     rhsWant,
                     rhsTy,
@@ -11896,7 +14443,7 @@ void DtypCheckOneFnDecl(
         );
 
         u32 pFlags = 0;
-        if (p.IsIn == 1) {
+        if (p.IsIn == 1 || p.ParamMode == 1) {
             pFlags = 4;
         }
         DtypBindLocal(locals, st, p.Name, pTy, pFlags);
@@ -12123,6 +14670,7 @@ pub u32 DtypAnalyzeTypes(
     DtypCheckStructCycles(decls, members, typeNodes, vis, text, st, diags);
     DtypCheckClosureFieldEscapes(decls, members, typeNodes, aliases, text, st, diags);
     DtypCheckInterfaces(decls, members, text, st, diags);
+    DtypCheckAllDynTypeNodes(decls, typeNodes, text, st, diags);
     DtypCheckReplicatedRegions(decls, members, attrs, text, st, diags);
 
     // Pass 5: Validate generic instantiations & refinement predicates on type aliases, structs, regions, columns, consts

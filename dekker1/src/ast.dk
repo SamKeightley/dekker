@@ -73,7 +73,7 @@ pub region ParseState[64] {
 // Function and pipeline parameter list nodes
 // ParamMode: 0=default, 1=in, 2=ref/mut, 3=out, 4=move/iso
 [Static]
-pub region Params[32_768] {
+pub region Params[65_536] {
     TextId Name;
     TextId TypeName;
     u32 IsIn;
@@ -92,7 +92,7 @@ pub region Params[32_768] {
 // MemberFlags: 1=derived, 2=ghost, 4=lattice, 8=mig_keep, 16=mig_drop,
 //              32=mig_rename, 64=mig_add, 128=mig_xform, 256=iface_method
 [Static]
-pub region Members[65_536] {
+pub region Members[131_072] {
     TextId Name;
     TextId TypeName;
     TextId ValLit;
@@ -110,7 +110,7 @@ pub region Members[65_536] {
 // Call arguments and struct-literal field initializers
 // ArgFlags: 1=ref, 2=move
 [Static]
-pub region ArgLinks[262_144] {
+pub region ArgLinks[524_288] {
     TextId FieldName;
     u32 ExprSlot;
     u32 ArgFlags;
@@ -142,10 +142,11 @@ pub region Attrs[32_768] {
 
 // Companion SoA region for structured generic/refinement/branded/optional/result types
 // Kind: 0=Named, 1=Opt, 2=Res, 3=Fn, 4=Generic, 5=Unit, 6=Refined, 7=Link,
-//       8=Topology, 9=Slice, 10=Columnar, 11=Span, 12=ROSpan, 13=OwnedReg, 14=Channel
+//       8=Topology, 9=Slice, 10=Columnar, 11=Span, 12=ROSpan, 13=OwnedReg, 14=Channel,
+//       15=Dyn (bounded slab-backed Dyn<Proto, @G> / Dyn[Proto @G])
 // Flags: 1=iso, 2=mut, 4=secret, 8=opt, 16=inout, 32=const_param
 [Static]
-pub region TypeNodes[131_072] {
+pub region TypeNodes[262_144] {
     u32 Kind;
     TextId Name;
     TextId UnitOrBrand;
@@ -176,7 +177,7 @@ pub region Contracts[8_192] {
 // Flat SoA variant expression arena (zero heap, zero vtables, cache-aligned columns)
 // ExprFlags: 1=lambda_block_body, 2=struct_lit_has_rest
 [Static]
-pub variant region Exprs[524_288] {
+pub variant region Exprs[1_048_576] {
     u32 Line;
     TextId UnitSym;
     u32 TypeSlot;
@@ -317,7 +318,7 @@ pub variant region Exprs[524_288] {
 // Flat SoA variant statement arena with intrusive NextStmt links + SliceRange<Stmts>
 // StmtFlags: 1=const, 2=ghost, 4=comptime, 8=has_reduce, 16=inclusive_range
 [Static]
-pub variant region Stmts[262_144] {
+pub variant region Stmts[524_288] {
     u32 Line;
     u32 NextStmt;
     u32 StmtFlags;
@@ -587,7 +588,7 @@ pub u32 AstAddTypeNode(
     u32 flags,
     u32 line,
 ) {
-    if (typeNodes.LiveCount >= 131_072) {
+    if (typeNodes.LiveCount >= 262_144) {
         return u32.MaxValue;
     }
     var id = typeNodes.Spawn();
