@@ -1,0 +1,393 @@
+//! Stage 1 Complete x86-64 Backend SoA Schema & Binary Helpers (P5.5 / C3 / B6 / U1 / U6 / S4).
+//!
+//! Defines ISA/output/relocation constants, X64Config/X64Report structs, 5 [Static] SoA
+//! backend regions (suffix-merged .rdata strings, fn offsets, relocations, PC-to-line map,
+//! block offsets), and pure little-endian binary / Intel register-name helpers.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.EmitX64Ir;
+
+using Dekker1.Token;
+
+// Target ISA levels (U6: SSE2 / AVX2 / AVX-512 / CPUID runtime auto-dispatch)
+pub const u8 X64IsaSse2 = 0;
+
+pub const u8 X64IsaAvx2 = 1;
+
+pub const u8 X64IsaAvx512 = 2;
+
+pub const u8 X64IsaAutoCpuid = 3;
+
+// Output artifact formats (--emit=asm|elf|pe)
+pub const u8 X64OutAsm = 0;
+
+pub const u8 X64OutElf64 = 1;
+
+pub const u8 X64OutPe32Plus = 2;
+
+// Relocation target kinds
+pub const u8 X64RelocCallFn = 1;
+
+pub const u8 X64RelocBranchBlk = 2;
+
+pub const u8 X64RelocRdata = 3;
+
+pub const u8 X64RelocIat = 4;
+
+pub const u8 X64RelocTrapStub = 5;
+
+pub const u8 X64RelocRtSym = 6;
+
+// Win64 minimal KERNEL32.dll IAT slot indices (0..2)
+pub const u32 X64IatExitProcess = 0;
+
+pub const u32 X64IatGetStdHandle = 1;
+
+pub const u32 X64IatWriteFile = 2;
+
+// Reserved prefix bytes in Win64 .rdata for minimal KERNEL32.dll IAT/IDT/ILT/HintNames
+pub const u32 X64Win64RdataPrefix = 256;
+
+// Fail-closed verifier error codes
+pub const u32 X64ErrOk = 0;
+
+pub const u32 X64ErrEncode = 1;
+
+pub const u32 X64ErrReloc = 2;
+
+pub const u32 X64ErrRdata = 3;
+
+pub const u32 X64ErrAlign = 4;
+
+pub const u32 X64ErrHeader = 5;
+
+pub const u32 X64ErrCapacity = 6;
+
+pub struct X64Config {
+    u8 TargetId;
+    u8 OutKind;
+    u8 IsaLevel;
+    u8 ErrorAbi;
+    u8 TrapStubMode;
+    u8 EmitDebugLines;
+    u8 Hermetic;
+    u8 OptMode;
+    u8 IsLibraryMode;
+    u8 SingleThreadDet;
+}
+
+pub struct X64Report {
+    bool Ok;
+    u8 TargetId;
+    u8 OutKind;
+    u8 IsaLevel;
+    u32 FnCount;
+    u32 InstBytes;
+    u32 RtBytes;
+    u32 RdataRawBytes;
+    u32 RdataMergedBytes;
+    u32 SuffixSavedBytes;
+    u32 TotalBinBytes;
+    u32 SimdOps;
+    u32 NtStores;
+    u32 JoTraps;
+    u32 CpuidDispatches;
+    u32 LineEntries;
+    u32 RelocCount;
+    u32 SchedReorders;
+    u32 VerifyErrors;
+    u32 FirstErrKind;
+    u32 UnwindTableBytes;
+}
+
+// B6 suffix-merged .rdata string pool entries
+[Static]
+pub region X64RdataStrs[16_384] {
+    TextId SymId;
+    u32 RawLen;
+    u32 MergedOff;
+    u8 IsSuffixMerged;
+    u32 ParentIdx;
+}
+
+// Per-function emitted x86-64 offsets and metadata
+[Static]
+pub region X64FnOffsets[8_192] {
+    u32 FnId;
+    u32 CodeOff;
+    u32 CodeBytes;
+    u32 FrameBytes;
+    u32 PrologueBytes;
+    u8 HasCpuidDispatch;
+    TextId Name;
+}
+
+// Pending direct-call, branch, RIP-relative .rdata, and Win64 IAT relocations
+[Static]
+pub region X64Relocs[131_072] {
+    u32 PatchOff;
+    u8 TargetKind;
+    u32 TargetId;
+    u32 Addend;
+    u32 FnId;
+}
+
+// PC-to-source-line records for DWARF v5 .debug_line & CodeView C13 line tables
+[Static]
+pub region X64LineMap[131_072] {
+    u32 CodeOff;
+    u32 Line;
+    u32 FnId;
+    u8 Flags;
+}
+
+// Per-LIR-block start byte offsets
+[Static]
+pub region X64BlockOffs[262_144] {
+    u32 CodeOff;
+    u8 Emitted;
+}
+
+pub X64Config X64DefaultConfig(
+    u8 targetId,
+    u8 outKind,
+    u8 isaLevel,
+    u8 errAbi,
+    u8 trapStubMode,
+    u32 debugLines,
+    u8 optMode,
+    u32 isLib,
+    u32 singleThr,
+) {
+    u8 dbg = 0;
+    if (debugLines != 0) {
+        dbg = 1;
+    }
+    u8 lib = 0;
+    if (isLib != 0) {
+        lib = 1;
+    }
+    u8 st = 0;
+    if (singleThr != 0) {
+        st = 1;
+    }
+    return X64Config {
+        TargetId = targetId,
+        OutKind = outKind,
+        IsaLevel = isaLevel,
+        ErrorAbi = errAbi,
+        TrapStubMode = trapStubMode,
+        EmitDebugLines = dbg,
+        Hermetic = 1,
+        OptMode = optMode,
+        IsLibraryMode = lib,
+        SingleThreadDet = st,
+    };
+}
+
+pub str X64IsaName(u8 isa) {
+    if (isa == X64IsaAvx2) {
+        return "avx2";
+    }
+    if (isa == X64IsaAvx512) {
+        return "avx512";
+    }
+    if (isa == X64IsaAutoCpuid) {
+        return "auto";
+    }
+    return "sse2";
+}
+
+pub str X64OutKindName(u8 kind) {
+    if (kind == X64OutElf64) {
+        return "elf64";
+    }
+    if (kind == X64OutPe32Plus) {
+        return "pe32plus";
+    }
+    return "asm";
+}
+
+pub bool X64PutU8(Arena dst, u8 v) {
+    if (dst.UsedBytes >= dst.CapacityBytes) {
+        return false;
+    }
+    dst.AppendByte(v);
+    return true;
+}
+
+pub bool X64PutU16(Arena dst, u32 v) {
+    if (dst.UsedBytes > dst.CapacityBytes || dst.CapacityBytes - dst.UsedBytes < 2) {
+        return false;
+    }
+    dst.AppendByte((v & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 8) & 255).ClampTo<u8>());
+    return true;
+}
+
+pub bool X64PutU32(Arena dst, u32 v) {
+    if (dst.UsedBytes > dst.CapacityBytes || dst.CapacityBytes - dst.UsedBytes < 4) {
+        return false;
+    }
+    dst.AppendByte((v & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 8) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 16) & 255).ClampTo<u8>());
+    dst.AppendByte(((v >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+pub bool X64PutU64(Arena dst, u64 v) {
+    u32 lo = (v & 4_294_967_295).ClampTo<u32>();
+    u32 hi = ((v >> 32) & 4_294_967_295).ClampTo<u32>();
+    return X64PutU32(dst, lo) && X64PutU32(dst, hi);
+}
+
+pub bool X64PatchU32Le(Arena dst, u32 off, u32 v) {
+    if (off > dst.UsedBytes || dst.UsedBytes - off < 4) {
+        return false;
+    }
+    dst.SetByte(off, (v & 255).ClampTo<u8>());
+    dst.SetByte(off +% 1, ((v >> 8) & 255).ClampTo<u8>());
+    dst.SetByte(off +% 2, ((v >> 16) & 255).ClampTo<u8>());
+    dst.SetByte(off +% 3, ((v >> 24) & 255).ClampTo<u8>());
+    return true;
+}
+
+pub bool X64PatchRel32Le(Arena dst, u32 patchOff, u32 targetOff) {
+    u32 nextRip = patchOff +% 4;
+    u32 rel = targetOff -% nextRip;
+    return X64PatchU32Le(dst, patchOff, rel);
+}
+
+pub u32 X64AlignUpU32(u32 val, u32 align) {
+    if (align <= 1) {
+        return val;
+    }
+    u32 rem = val % align;
+    if (rem == 0) {
+        return val;
+    }
+    return val +% (align -% rem);
+}
+
+pub bool X64PadArena(Arena dst, u32 align, u8 fill) {
+    if (align <= 1) {
+        return true;
+    }
+    while ((dst.UsedBytes % align) != 0) {
+        if (!X64PutU8(dst, fill)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pub str X64RegName64(u8 r) {
+    u8 k = r & 15;
+    if (k == 0) {
+        return "rax";
+    }
+    if (k == 1) {
+        return "rcx";
+    }
+    if (k == 2) {
+        return "rdx";
+    }
+    if (k == 3) {
+        return "rbx";
+    }
+    if (k == 4) {
+        return "rsp";
+    }
+    if (k == 5) {
+        return "rbp";
+    }
+    if (k == 6) {
+        return "rsi";
+    }
+    if (k == 7) {
+        return "rdi";
+    }
+    if (k == 8) {
+        return "r8";
+    }
+    if (k == 9) {
+        return "r9";
+    }
+    if (k == 10) {
+        return "r10";
+    }
+    if (k == 11) {
+        return "r11";
+    }
+    if (k == 12) {
+        return "r12";
+    }
+    if (k == 13) {
+        return "r13";
+    }
+    if (k == 14) {
+        return "r14";
+    }
+    return "r15";
+}
+
+pub str X64RegNameXmm(u8 r) {
+    u8 k = r & 15;
+    if (k == 0) {
+        return "xmm0";
+    }
+    if (k == 1) {
+        return "xmm1";
+    }
+    if (k == 2) {
+        return "xmm2";
+    }
+    if (k == 3) {
+        return "xmm3";
+    }
+    if (k == 4) {
+        return "xmm4";
+    }
+    if (k == 5) {
+        return "xmm5";
+    }
+    if (k == 6) {
+        return "xmm6";
+    }
+    if (k == 7) {
+        return "xmm7";
+    }
+    if (k == 8) {
+        return "xmm8";
+    }
+    if (k == 9) {
+        return "xmm9";
+    }
+    if (k == 10) {
+        return "xmm10";
+    }
+    if (k == 11) {
+        return "xmm11";
+    }
+    if (k == 12) {
+        return "xmm12";
+    }
+    if (k == 13) {
+        return "xmm13";
+    }
+    if (k == 14) {
+        return "xmm14";
+    }
+    return "xmm15";
+}
+
+claim "P5.5 x86-64 backend IR policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
