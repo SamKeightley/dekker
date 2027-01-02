@@ -22,12 +22,17 @@ using Dekker1.Dir;
 using Dekker1.DirEffects;
 using Dekker1.Dmeta;
 using Dekker1.Doc;
+using Dekker1.EmitX64;
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
 using Dekker1.Fmt;
 using Dekker1.Lexer;
 using Dekker1.Lir;
 using Dekker1.LirIr;
 using Dekker1.LirVerify;
 using Dekker1.Manifest;
+using Dekker1.ObjElf;
+using Dekker1.ObjPe;
 using Dekker1.Opt;
 using Dekker1.OptIr;
 using Dekker1.OptPerf;
@@ -1816,7 +1821,7 @@ i32 AppProcessPackageEx(
         return 0;
     }
 
-    if (mode == 5 || mode == 6 || mode == 7 || mode == 8) {
+    if (mode >= 5 && mode <= 11) {
         u32 pkgBcastEmit = SubU32(mode, 4);
         u32 pkgSyntax = 0;
         if (pkgModSeen > 0 && mods.LiveCount > 0) {
@@ -2438,6 +2443,114 @@ RtReport AppRunRuntimeStage(
     );
 }
 
+// Frame-isolated Stage 1 x86-64 artifact writer (P5.5 / C3 / S4)
+[Capability(Fs)]
+i32 AppWriteX64Artifact(
+    str labelPath,
+    str outPath,
+    X64Config cfg,
+    X64Report rep,
+    in X64FnOffsets fnOffs,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    in Text text,
+    Arena rdata,
+    Arena code,
+) {
+    using var outBuf = Arena.Scratch(20.MB);
+    if (cfg.OutKind == X64OutAsm) {
+        if (!X64FormatAsm(cfg, rep, fnOffs, text, outBuf) || AppBufTruncated(outBuf)) {
+            PrintStr("[ERROR] x86-64 --emit=asm output failed");
+            return 1;
+        }
+        if (!WriteOutputFile(outPath, outBuf.AsStr())) {
+            PrintStr("[ERROR] Failed to write x86-64 assembly output");
+            return 1;
+        }
+    } else if (cfg.OutKind == X64OutElf64) {
+        if (!ObjElfBuildExecutable(cfg, relocs, strs, lines, rdata, code, outBuf)) {
+            PrintStr("[ERROR] Direct ELF64 emission failed (fail-closed)");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, outBuf)) {
+            PrintStr("[ERROR] Failed to write ELF64 binary output");
+            return 1;
+        }
+    } else {
+        if (!ObjPeBuildExecutable(cfg, relocs, strs, lines, rdata, code, outBuf)) {
+            PrintStr("[ERROR] Direct PE32+ emission failed (fail-closed)");
+            return 1;
+        }
+        if (!WriteBinaryFile(outPath, outBuf)) {
+            PrintStr("[ERROR] Failed to write PE32+ binary output");
+            return 1;
+        }
+    }
+    PrintStr("=== dekker1 v0.4.0 Native x86-64 Backend (P5.5) ===");
+    PrintStr(labelPath);
+    PrintStr(outPath);
+    PrintU64("x64 fns", rep.FnCount);
+    PrintU64("x64 inst bytes", rep.InstBytes);
+    PrintU64("x64 rdata suffix saved", rep.SuffixSavedBytes);
+    PrintU64("x64 output bytes", outBuf.UsedBytes);
+    PrintStr("[PASS] dekker1 emitted native x86-64 artifact cleanly!");
+    return 0;
+}
+
+// Frame-isolated Stage 1 x86-64 codegen stage (P5.5)
+[Capability(Fs)]
+X64Report AppRunX64Stage(
+    str labelPath,
+    str outPath,
+    X64Config cfg,
+    bool doWrite,
+    in LirFns lFns,
+    in LirBlocks lBlocks,
+    in LirInsts lInsts,
+    in LirOps lOps,
+    in LirPhis lPhis,
+    in LirPhiArgs lPhiArgs,
+    in LirVRegs lVRegs,
+    in LirConsts lConsts,
+    in Text text,
+) {
+    using var xStrs = X64RdataStrs.Init();
+    using var xFns = X64FnOffsets.Init();
+    using var xRelocs = X64Relocs.Init();
+    using var xLines = X64LineMap.Init();
+    using var xBlks = X64BlockOffs.Init();
+    using var xRdata = Arena.Scratch(1.MB);
+    using var xCode = Arena.Scratch(16.MB);
+    X64Report rep = X64EmitModule(
+        cfg,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lConsts,
+        text,
+        xStrs,
+        xFns,
+        xRelocs,
+        xLines,
+        xBlks,
+        xRdata,
+        xCode,
+    );
+
+    if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
+        if (AppWriteX64Artifact(labelPath, outPath, cfg, rep, xFns, xRelocs, xStrs, xLines, text, xRdata, xCode) != 0) {
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+        }
+    }
+    return rep;
+}
+
 // Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
 [Capability(Fs)]
 i32 AppRunOptRegPerfStage(
@@ -2459,6 +2572,7 @@ i32 AppRunOptRegPerfStage(
     in LirPreds lPreds,
     in LirSuccs lSuccs,
     LirConsts lConsts,
+    u32 emitKind,
     u32 inspectFlags,
     Text text,
     Diagnostics diags,
@@ -2471,14 +2585,17 @@ i32 AppRunOptRegPerfStage(
     u8 errAbi = ((inspectFlags >> 14) & 1).ClampTo<u8>();
     u32 singleThr = (inspectFlags >> 15) & 1;
     u8 trapStubMode = ((inspectFlags >> 16) & 3).ClampTo<u8>();
+    u8 isaLevel = ((inspectFlags >> 18) & 3).ClampTo<u8>();
+    u32 dbgLines = (inspectFlags >> 20) & 1;
     bool wantOpt = (inspectFlags & 16) != 0;
     bool wantReg = (inspectFlags & 32) != 0;
     bool wantPerf = (inspectFlags & 64) != 0;
     bool wantRt = (inspectFlags & 128) != 0;
+    bool wantX64 = (inspectFlags & 2_097_152) != 0 || emitKind >= 5;
     bool wantJson = (inspectFlags & 8) != 0;
 
     using var pgoCounts = OptPgoCounts.Init();
-    if (StrLen(pgoPath) > 0) {
+    if (emitKind == 4 && StrLen(pgoPath) > 0) {
         using var pgoBuf = Arena.Scratch(256.KB);
         if (!ReadSourceFile(pgoPath, pgoBuf)) {
             PrintStr("[ERROR] Failed to read --pgo profile file");
@@ -2652,6 +2769,103 @@ i32 AppRunOptRegPerfStage(
         }
     }
 
+    if (emitKind >= 5) {
+        u8 outKind = SubU32(emitKind, 5).ClampTo<u8>();
+        X64Config bCfg = X64DefaultConfig(
+            rtTargetId,
+            outKind,
+            isaLevel,
+            errAbi,
+            trapStubMode,
+            dbgLines,
+            optMode,
+            isLib,
+            singleThr,
+        );
+
+        X64Report bRep = AppRunX64Stage(
+            labelPath,
+            pgoPath,
+            bCfg,
+            true,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+        );
+
+        if (!bRep.Ok || bRep.VerifyErrors > 0) {
+            PrintStr("[ERROR] Native x86-64 build failed (fail-closed)");
+            PrintU64("FirstErrKind", bRep.FirstErrKind);
+            return 1;
+        }
+        return 0;
+    }
+
+    X64Report x64Rep = X64Report {
+        Ok = true,
+        TargetId = rtTargetId,
+        OutKind = X64OutAsm,
+        IsaLevel = isaLevel,
+        FnCount = 0,
+        InstBytes = 0,
+        RtBytes = 0,
+        RdataRawBytes = 0,
+        RdataMergedBytes = 0,
+        SuffixSavedBytes = 0,
+        TotalBinBytes = 0,
+        SimdOps = 0,
+        NtStores = 0,
+        JoTraps = 0,
+        CpuidDispatches = 0,
+        LineEntries = 0,
+        RelocCount = 0,
+        SchedReorders = 0,
+        VerifyErrors = 0,
+        FirstErrKind = 0,
+        UnwindTableBytes = 0,
+    };
+    if (wantX64) {
+        X64Config iCfg = X64DefaultConfig(
+            rtTargetId,
+            X64OutAsm,
+            isaLevel,
+            errAbi,
+            trapStubMode,
+            dbgLines,
+            optMode,
+            isLib,
+            singleThr,
+        );
+
+        x64Rep = AppRunX64Stage(
+            labelPath,
+            "",
+            iCfg,
+            false,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+        );
+
+        if (!x64Rep.Ok || x64Rep.VerifyErrors > 0) {
+            PrintStr("[ERROR] Native x86-64 inspection failed (fail-closed)");
+            PrintU64("FirstErrKind", x64Rep.FirstErrKind);
+            return 1;
+        }
+    }
+
     if (wantJson) {
         using var jOut = Arena.Scratch(256.KB);
         bool jOk = AppSafeAppendStr(jOut, "{\"opt\":") && OptFormatSummaryJson(oRep, jOut);
@@ -2663,6 +2877,9 @@ i32 AppRunOptRegPerfStage(
         }
         if (wantRt) {
             jOk = jOk && AppSafeAppendStr(jOut, ",\"runtime\":") && RtFormatSummaryJson(rtRep, jOut);
+        }
+        if (wantX64) {
+            jOk = jOk && AppSafeAppendStr(jOut, ",\"x64\":") && X64FormatReportJson(x64Rep, jOut);
         }
         jOk = jOk && AppSafeAppendStr(jOut, "}");
         if (!jOk || AppBufTruncated(jOut)) {
@@ -2822,7 +3039,10 @@ i32 AppRunLirStage(
         return 1;
     }
 
-    if (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128)) != 0) {
+    if (
+        emitKind >= 5
+        || (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128 | 2_097_152)) != 0)
+    ) {
         return AppRunOptRegPerfStage(
             labelPath,
             outPath,
@@ -2842,6 +3062,7 @@ i32 AppRunLirStage(
             lPreds,
             lSuccs,
             lConsts,
+            emitKind,
             inspectFlags,
             text,
             diags,
@@ -3287,6 +3508,54 @@ i32 RunCliModeEx(
             );
         }
 
+        if (StrEq(cmd, "build-asm")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                9,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                proveJson,
+            );
+        }
+
+        if (StrEq(cmd, "build-elf-x64")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                10,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                proveJson,
+            );
+        }
+
+        if (StrEq(cmd, "build-pe-x64")) {
+            return AppProcessPackageEx(
+                filePath,
+                outPath,
+                "",
+                11,
+                diagFormat,
+                libraryMode,
+                singleThreadDet,
+                optSize,
+                proveElide,
+                proveOpts,
+                proveJson,
+            );
+        }
+
         if (StrEq(cmd, "inspect")) {
             return AppProcessPackageEx(
                 filePath,
@@ -3585,6 +3854,9 @@ i32 RunCliModeEx(
             StrEq(cmd, "build-bcast")
             || StrEq(cmd, "build-bcast-bin")
             || StrEq(cmd, "build-lir")
+            || StrEq(cmd, "build-asm")
+            || StrEq(cmd, "build-elf-x64")
+            || StrEq(cmd, "build-pe-x64")
             || StrEq(cmd, "inspect")
         ) {
             if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -3602,6 +3874,12 @@ i32 RunCliModeEx(
                 bckEmitKind = 2;
             } else if (StrEq(cmd, "build-lir")) {
                 bckEmitKind = 3;
+            } else if (StrEq(cmd, "build-asm")) {
+                bckEmitKind = 5;
+            } else if (StrEq(cmd, "build-elf-x64")) {
+                bckEmitKind = 6;
+            } else if (StrEq(cmd, "build-pe-x64")) {
+                bckEmitKind = 7;
             }
             using var bckEmptyPkgIr = MfstPackage.Init();
             return AppRunBcastLirEmit(
@@ -3897,6 +4175,9 @@ i32 RunCliModeEx(
         StrEq(cmd, "build-bcast")
         || StrEq(cmd, "build-bcast-bin")
         || StrEq(cmd, "build-lir")
+        || StrEq(cmd, "build-asm")
+        || StrEq(cmd, "build-elf-x64")
+        || StrEq(cmd, "build-pe-x64")
         || StrEq(cmd, "inspect")
     ) {
         if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
@@ -3914,6 +4195,12 @@ i32 RunCliModeEx(
             dkEmitKind = 2;
         } else if (StrEq(cmd, "build-lir")) {
             dkEmitKind = 3;
+        } else if (StrEq(cmd, "build-asm")) {
+            dkEmitKind = 5;
+        } else if (StrEq(cmd, "build-elf-x64")) {
+            dkEmitKind = 6;
+        } else if (StrEq(cmd, "build-pe-x64")) {
+            dkEmitKind = 7;
         }
         using var dkEmptyPkgIr = MfstPackage.Init();
         return AppRunBcastLirEmit(
@@ -6549,6 +6836,13 @@ i32 Main() {
         u32 singleThread = 0;
         u32 optSize = 0;
         u32 proveElide = 0;
+        u32 bOptMode = 0;
+        u32 bTarget = 1;
+        u32 bTargetSet = 0;
+        u32 bErrAbi = 0;
+        u32 bStubMode = 0;
+        u32 bIsa = 0;
+        u32 bDbgLines = 0;
         str inPath = "";
         str outPath = "";
         str hdrPath = "";
@@ -6564,6 +6858,12 @@ i32 Main() {
                 emitTarget = 3;
             } else if (StrEq(ba, "--emit=lir")) {
                 emitTarget = 4;
+            } else if (StrEq(ba, "--emit=asm")) {
+                emitTarget = 5;
+            } else if (StrEq(ba, "--emit=elf")) {
+                emitTarget = 6;
+            } else if (StrEq(ba, "--emit=pe")) {
+                emitTarget = 7;
             } else if (StrEq(ba, "--emit=c-lib")) {
                 libMode = 1;
             } else if (StrEq(ba, "--emit=c23")) {
@@ -6571,8 +6871,41 @@ i32 Main() {
                 libMode = 0;
             } else if (StrEq(ba, "--single-thread-deterministic")) {
                 singleThread = 1;
+            } else if (StrEq(ba, "--opt=none")) {
+                bOptMode = 0;
+            } else if (StrEq(ba, "--opt=speed")) {
+                bOptMode = 1;
             } else if (StrEq(ba, "--opt=size")) {
                 optSize = 1;
+                bOptMode = 2;
+            } else if (StrEq(ba, "--opt=lowpower")) {
+                bOptMode = 3;
+            } else if (StrEq(ba, "--target=win-x64") || StrEq(ba, "--target=win64")) {
+                bTarget = 0;
+                bTargetSet = 1;
+            } else if (StrEq(ba, "--target=linux-x64") || StrEq(ba, "--target=sysv")) {
+                bTarget = 1;
+                bTargetSet = 1;
+            } else if (StrEq(ba, "--isa=sse2")) {
+                bIsa = 0;
+            } else if (StrEq(ba, "--isa=avx2")) {
+                bIsa = 1;
+            } else if (StrEq(ba, "--isa=avx512")) {
+                bIsa = 2;
+            } else if (StrEq(ba, "--isa=auto")) {
+                bIsa = 3;
+            } else if (StrEq(ba, "--error-abi=struct")) {
+                bErrAbi = 0;
+            } else if (StrEq(ba, "--error-abi=carry-flag")) {
+                bErrAbi = 1;
+            } else if (StrEq(ba, "--trap-stubs=breadcrumb")) {
+                bStubMode = 0;
+            } else if (StrEq(ba, "--trap-stubs=shared")) {
+                bStubMode = 1;
+            } else if (StrEq(ba, "--trap-stubs=bare")) {
+                bStubMode = 2;
+            } else if (StrEq(ba, "--debug-lines")) {
+                bDbgLines = 1;
             } else if (StrEq(ba, "--prove-elide") || StrEq(ba, "--release")) {
                 proveElide = 1;
             } else if (StrEq(ba, "--header")) {
@@ -6589,6 +6922,9 @@ i32 Main() {
                     bi = AddU32(bi, 2);
                     continue;
                 }
+            } else if (StrLen(ba) > 0 && StrByteAt(ba, 0) == 45) {
+                PrintStr("[ERROR] Unknown build flag");
+                return 2;
             } else if (StrLen(inPath) == 0) {
                 inPath = ba;
             } else if (StrLen(outPath) == 0) {
@@ -6603,6 +6939,9 @@ i32 Main() {
         if (emitTarget == 1) {
             return RunCliMode("build-dmeta", inPath, outPath, 0);
         }
+        if (bTargetSet == 0 && emitTarget == 7) {
+            bTarget = 0;
+        }
         str buildCmd = "build";
         if (emitTarget == 2) {
             buildCmd = "build-bcast";
@@ -6610,7 +6949,14 @@ i32 Main() {
             buildCmd = "build-bcast-bin";
         } else if (emitTarget == 4) {
             buildCmd = "build-lir";
+        } else if (emitTarget == 5) {
+            buildCmd = "build-asm";
+        } else if (emitTarget == 6) {
+            buildCmd = "build-elf-x64";
+        } else if (emitTarget == 7) {
+            buildCmd = "build-pe-x64";
         }
+        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20);
         return RunCliModeEx(
             buildCmd,
             inPath,
@@ -6622,7 +6968,7 @@ i32 Main() {
             optSize,
             proveElide,
             SmtcDefaultOptions(0, 0),
-            0,
+            bPackFlags,
         );
     }
 
@@ -6636,6 +6982,8 @@ i32 Main() {
         u32 errAbi = 0;
         u32 singleThr = 0;
         u32 trapStubMode = 0;
+        u32 insIsa = 0;
+        u32 insDbg = 0;
         using var pgoPathBuf = Arena.Scratch(4.KB);
         u32 ii = 2;
         if (ii < argc && StrEq(CliArgAt(ii), "perf")) {
@@ -6659,6 +7007,18 @@ i32 Main() {
                 insFlags = insFlags | 64 | 32;
             } else if (StrEq(ia, "--runtime")) {
                 insFlags = insFlags | 128;
+            } else if (StrEq(ia, "--x64")) {
+                insFlags = insFlags | 2_097_152;
+            } else if (StrEq(ia, "--isa=sse2")) {
+                insIsa = 0;
+            } else if (StrEq(ia, "--isa=avx2")) {
+                insIsa = 1;
+            } else if (StrEq(ia, "--isa=avx512")) {
+                insIsa = 2;
+            } else if (StrEq(ia, "--isa=auto")) {
+                insIsa = 3;
+            } else if (StrEq(ia, "--debug-lines")) {
+                insDbg = 1;
             } else if (StrEq(ia, "--error-abi=struct")) {
                 errAbi = 0;
             } else if (StrEq(ia, "--error-abi=carry-flag")) {
@@ -6712,10 +7072,10 @@ i32 Main() {
             PrintStr("error: `dekker1 inspect` requires a `<file.dk|file.bck|dekker.toml>` target");
             return 2;
         }
-        if ((insFlags & (7 | 16 | 32 | 64 | 128)) == 0) {
+        if ((insFlags & (7 | 16 | 32 | 64 | 128 | 2_097_152)) == 0) {
             insFlags = insFlags | 7;
         }
-        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13) | (errAbi << 14) | (singleThr << 15) | (trapStubMode << 16);
+        insFlags = insFlags | (optMode << 8) | (targetAbi << 10) | (insLibMode << 12) | (insProveElide << 13) | (errAbi << 14) | (singleThr << 15) | (trapStubMode << 16) | (insIsa << 18) | (insDbg << 20);
         return RunCliModeEx(
             "inspect",
             insPath,
