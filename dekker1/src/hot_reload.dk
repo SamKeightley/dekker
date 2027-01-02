@@ -46,6 +46,17 @@ pub struct HotReport {
     u32 ErrorCode;
 }
 
+[Static]
+region HotPatchEntries[8_192] {
+    u32 FnId;
+    u32 OldOff;
+    u32 OldLen;
+    u32 NewOff;
+    u32 NewLen;
+    u32 PatchOff;
+    u32 Flags;
+}
+
 void HotPutStr(Arena dst, str s) {
     u32 n = StrLen(s);
     if (dst.UsedBytes <= dst.CapacityBytes && SubU32(dst.CapacityBytes, dst.UsedBytes) >= n) {
@@ -165,6 +176,221 @@ pub bool HotVerifyBundle(in Arena bundle) {
         i = AddU32(i, 1);
     }
     return true;
+}
+
+bool HotDigestsEqual(in Arena a, in Arena b) {
+    if (a.UsedBytes != 32 || b.UsedBytes != 32) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < 32) {
+        if (a.ByteAt(i) != b.ByteAt(i)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool HotCodeRangesEqual(
+    in Arena oldCode,
+    u32 oOff,
+    u32 oLen,
+    in Arena newCode,
+    u32 nOff,
+    u32 nLen,
+) {
+    if (oLen != nLen) {
+        return false;
+    }
+    if (AddU32(oOff, oLen) > oldCode.UsedBytes || AddU32(nOff, nLen) > newCode.UsedBytes) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < oLen) {
+        if (oldCode.ByteAt(AddU32(oOff, i)) != newCode.ByteAt(AddU32(nOff, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+u32 HotFindOldFnByName(in X64FnOffsets oldFns, in Text oldText, str targetName, u32 hintIdx) {
+    if (hintIdx < oldFns.LiveCount) {
+        if (oldFns.TryGetAt(hintIdx, out var hf)) {
+            if (StrEq(oldText.Get(hf.Name), targetName)) {
+                return hintIdx;
+            }
+        }
+    }
+    u32 oi = 0;
+    while (oi < oldFns.LiveCount) {
+        if (oldFns.TryGetAt(oi, out var ofn)) {
+            if (StrEq(oldText.Get(ofn.Name), targetName)) {
+                return oi;
+            }
+        }
+        oi = AddU32(oi, 1);
+    }
+    return u32.MaxValue;
+}
+
+// Diffs old vs new emitted machine code and emits a verified `DKHOT01\0` patch bundle
+pub HotReport HotBuildPatchBundle(
+    u8 targetId,
+    in Arena oldLayout32,
+    in Arena newLayout32,
+    in X64FnOffsets oldFns,
+    in Arena oldCode,
+    in Text oldText,
+    in X64FnOffsets newFns,
+    in Arena newCode,
+    in Text newText,
+    Arena outBundle,
+) {
+    outBundle.Reset();
+    if (!HotDigestsEqual(oldLayout32, newLayout32)) {
+        return HotReport {
+            Ok = false,
+            LayoutCompatible = false,
+            TargetId = targetId,
+            OldFns = oldFns.LiveCount,
+            NewFns = newFns.LiveCount,
+            ChangedFns = 0,
+            UnchangedFns = 0,
+            PatchCodeBytes = 0,
+            BundleBytes = 0,
+            ErrorCode = HotErrLayoutBreak,
+        };
+    }
+    using var entries = HotPatchEntries.Init();
+    u32 changed = 0;
+    u32 unchanged = 0;
+    u32 patchBytes = 0;
+    u32 ni = 0;
+    while (ni < newFns.LiveCount) {
+        u32 nOff = 0;
+        u32 nLen = 0;
+        TextId nName = 0;
+        if (newFns.TryGetAt(ni, out var nf)) {
+            nOff = nf.CodeOff;
+            nLen = nf.CodeBytes;
+            nName = nf.Name;
+        }
+        u32 oi = HotFindOldFnByName(oldFns, oldText, newText.Get(nName), ni);
+        bool isChanged = true;
+        u32 oOff = 0;
+        u32 oLen = 0;
+        u32 flag = 2;
+        if (oi != u32.MaxValue) {
+            flag = 1;
+            if (oldFns.TryGetAt(oi, out var ofn)) {
+                oOff = ofn.CodeOff;
+                oLen = ofn.CodeBytes;
+            }
+            if (HotCodeRangesEqual(oldCode, oOff, oLen, newCode, nOff, nLen)) {
+                isChanged = false;
+            }
+        }
+        if (isChanged && nLen > 0 && AddU32(nOff, nLen) <= newCode.UsedBytes) {
+            if (entries.LiveCount < 8_192) {
+                var eid = entries.Spawn();
+                if (entries.TryGet(eid, out var e)) {
+                    e.FnId = ni;
+                    e.OldOff = oOff;
+                    e.OldLen = oLen;
+                    e.NewOff = nOff;
+                    e.NewLen = nLen;
+                    e.PatchOff = patchBytes;
+                    e.Flags = flag;
+                }
+                changed = AddU32(changed, 1);
+                patchBytes = AddU32(patchBytes, nLen);
+            }
+        } else {
+            unchanged = AddU32(unchanged, 1);
+        }
+        ni = AddU32(ni, 1);
+    }
+    u64 totNeed = 64 + changed.ProvenTo<u64>() * 24 + patchBytes.ProvenTo<u64>();
+    if (totNeed > outBundle.CapacityBytes.ProvenTo<u64>()) {
+        return HotReport {
+            Ok = false,
+            LayoutCompatible = true,
+            TargetId = targetId,
+            OldFns = oldFns.LiveCount,
+            NewFns = newFns.LiveCount,
+            ChangedFns = changed,
+            UnchangedFns = unchanged,
+            PatchCodeBytes = patchBytes,
+            BundleBytes = 0,
+            ErrorCode = HotErrPatchOverflow,
+        };
+    }
+    u32 totU32 = totNeed.ClampTo<u32>();
+    HotPutStr(outBundle, "DKHOT01");
+    X64PutU8(outBundle, 0);
+    X64PutU32(outBundle, 1);
+    X64PutU32(outBundle, targetId.ProvenTo<u32>());
+    X64PutU32(outBundle, changed);
+    X64PutU32(outBundle, patchBytes);
+    u32 di = 0;
+    while (di < 32) {
+        X64PutU8(outBundle, newLayout32.ByteAt(di));
+        di = AddU32(di, 1);
+    }
+    X64PutU32(outBundle, 0);
+    X64PutU32(outBundle, totU32);
+    u32 ei = 0;
+    while (ei < entries.LiveCount) {
+        if (entries.TryGetAt(ei, out var e)) {
+            X64PutU32(outBundle, e.FnId);
+            X64PutU32(outBundle, e.OldOff);
+            X64PutU32(outBundle, e.OldLen);
+            X64PutU32(outBundle, e.PatchOff);
+            X64PutU32(outBundle, e.NewLen);
+            X64PutU32(outBundle, e.Flags);
+        }
+        ei = AddU32(ei, 1);
+    }
+    ei = 0;
+    while (ei < entries.LiveCount) {
+        if (entries.TryGetAt(ei, out var e)) {
+            u32 bi = 0;
+            while (bi < e.NewLen) {
+                X64PutU8(outBundle, newCode.ByteAt(AddU32(e.NewOff, bi)));
+                bi = AddU32(bi, 1);
+            }
+        }
+        ei = AddU32(ei, 1);
+    }
+    if (!HotVerifyBundle(outBundle)) {
+        return HotReport {
+            Ok = false,
+            LayoutCompatible = true,
+            TargetId = targetId,
+            OldFns = oldFns.LiveCount,
+            NewFns = newFns.LiveCount,
+            ChangedFns = changed,
+            UnchangedFns = unchanged,
+            PatchCodeBytes = patchBytes,
+            BundleBytes = outBundle.UsedBytes,
+            ErrorCode = HotErrBadBundle,
+        };
+    }
+    return HotReport {
+        Ok = true,
+        LayoutCompatible = true,
+        TargetId = targetId,
+        OldFns = oldFns.LiveCount,
+        NewFns = newFns.LiveCount,
+        ChangedFns = changed,
+        UnchangedFns = unchanged,
+        PatchCodeBytes = patchBytes,
+        BundleBytes = outBundle.UsedBytes,
+        ErrorCode = HotErrOk,
+    };
 }
 
 pub bool HotFormatReportJson(HotReport rep, in Arena layout32, Arena dst) {
