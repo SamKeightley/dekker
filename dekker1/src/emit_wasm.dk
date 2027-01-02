@@ -680,6 +680,391 @@ WasmFnCounts WasmLowerFnBody(
     return WasmFnCounts { SimdOps = simdCnt, TrapOps = trapCnt, Ok = g };
 }
 
+bool WasmAppendStr(Arena dst, str s) {
+    u32 n = StrLen(s);
+    if (dst.UsedBytes > dst.CapacityBytes || SubU32(dst.CapacityBytes, dst.UsedBytes) < n) {
+        return false;
+    }
+    dst.AppendStr(s);
+    return true;
+}
+
+bool WasmAppendU32(Arena dst, u32 val) {
+    if (val == 0) {
+        return X64PutU8(dst, 48);
+    }
+    u32 div = 1_000_000_000;
+    bool started = false;
+    while (div > 0) {
+        u32 digit = (val / div) % 10;
+        if (digit != 0 || started) {
+            started = true;
+            if (!X64PutU8(dst, AddU32(48, digit).ClampTo<u8>())) {
+                return false;
+            }
+        }
+        div = div / 10;
+    }
+    return true;
+}
+
+bool WasmHasPrintCall(
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirVRegs vregs,
+    in LirConsts consts,
+) {
+    u64 kPs = WasmFnv32("PrintStr").ProvenTo<u64>();
+    u64 kP = WasmFnv32("Print").ProvenTo<u64>();
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        if (fns.TryGetAt(fi, out var fn)) {
+            if (fn.Reachable != 0) {
+                u32 bi = 0;
+                while (bi < fn.BlockCount) {
+                    if (blocks.TryGetAt(AddU32(fn.BlockFirst, bi), out var blk)) {
+                        u32 ii = 0;
+                        while (ii < blk.InstCount) {
+                            if (insts.TryGetAt(AddU32(blk.InstFirst, ii), out var ins)) {
+                                if (ins.Op == LirOpCallReg) {
+                                    u64 key = WasmLookupConstU64(vregs, insts, consts, ins.SrcA);
+                                    if (key == kPs || key == kP) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            ii = AddU32(ii, 1);
+                        }
+                    }
+                    bi = AddU32(bi, 1);
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return false;
+}
+
+// Fail-closed Wasm binary section walker: verifies \0asm v1 header, ascending section IDs, exact EOF
+pub bool WasmVerifyBinary(in Arena bin) {
+    if (bin.UsedBytes < 8) {
+        return false;
+    }
+    if (
+        bin.ByteAt(0) != 0
+        || bin.ByteAt(1) != 97
+        || bin.ByteAt(2) != 115
+        || bin.ByteAt(3) != 109
+        || bin.ByteAt(4) != 1
+        || bin.ByteAt(5) != 0
+        || bin.ByteAt(6) != 0
+        || bin.ByteAt(7) != 0
+    ) {
+        return false;
+    }
+    u32 pos = 8;
+    u8 prevSec = 0;
+    while (pos < bin.UsedBytes) {
+        u8 secId = bin.ByteAt(pos);
+        pos = AddU32(pos, 1);
+        if (secId > 12) {
+            return false;
+        }
+        if (secId != 0) {
+            if (secId <= prevSec) {
+                return false;
+            }
+            prevSec = secId;
+        }
+        u32 sz = 0;
+        u32 shift = 0;
+        bool done = false;
+        while (pos < bin.UsedBytes && shift < 35) {
+            u8 b = bin.ByteAt(pos);
+            pos = AddU32(pos, 1);
+            sz = sz | ((b & 127).ProvenTo<u32>() << shift);
+            if ((b & 128) == 0) {
+                done = true;
+                break;
+            }
+            shift = AddU32(shift, 7);
+        }
+        if (!done || sz > SubU32(bin.UsedBytes, pos)) {
+            return false;
+        }
+        pos = AddU32(pos, sz);
+    }
+    return pos == bin.UsedBytes;
+}
+
+pub WasmReport WasmEmitModule(
+    WasmConfig cfg,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirOps ops,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    in Text text,
+    X64RdataStrs strs,
+    X64FnOffsets fnOffs,
+    Arena rdata,
+    Arena outBin,
+) {
+    outBin.Reset();
+    EncRdataStats rd = EncBuildSuffixMergedRdata(consts, text, 0, strs, rdata);
+    bool hasPrint = WasmHasPrintCall(fns, blocks, insts, vregs, consts);
+    u32 importCount = 0;
+    u32 nextIdx = 0;
+    if (hasPrint) {
+        importCount = 1;
+        nextIdx = 2;
+    }
+    u32 emittedFns = 0;
+    u32 exportFnIdx = u32.MaxValue;
+    TextId exportFnName = 0;
+    u32 firstReachIdx = u32.MaxValue;
+    TextId firstReachName = 0;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u8 reach = 0;
+        u32 pCnt = 0;
+        TextId nmId = 0;
+        if (fns.TryGetAt(fi, out var fn0)) {
+            reach = fn0.Reachable;
+            pCnt = fn0.ParamCount;
+            nmId = fn0.Name;
+        }
+        if (pCnt > 8) {
+            pCnt = 8;
+        }
+        u32 wIdx = u32.MaxValue;
+        if (reach != 0) {
+            wIdx = nextIdx;
+            nextIdx = AddU32(nextIdx, 1);
+            emittedFns = AddU32(emittedFns, 1);
+            if (firstReachIdx == u32.MaxValue) {
+                firstReachIdx = wIdx;
+                firstReachName = nmId;
+            }
+            str nm = text.Get(nmId);
+            if (exportFnIdx == u32.MaxValue && (StrEq(nm, "Main") || StrEq(nm, "main"))) {
+                exportFnIdx = wIdx;
+                exportFnName = nmId;
+            }
+        }
+        if (fnOffs.LiveCount < 8_192) {
+            var oid = fnOffs.Spawn();
+            if (fnOffs.TryGet(oid, out var fo)) {
+                fo.FnId = fi;
+                fo.CodeOff = wIdx;
+                fo.CodeBytes = 0;
+                fo.FrameBytes = 0;
+                fo.PrologueBytes = pCnt;
+                fo.HasCpuidDispatch = 0;
+                fo.Name = nmId;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (exportFnIdx == u32.MaxValue) {
+        exportFnIdx = firstReachIdx;
+        exportFnName = firstReachName;
+    }
+
+    // Header: \0asm + version 1
+    bool g = X64PutU8(outBin, 0) && X64PutU8(outBin, 97) && X64PutU8(outBin, 115) && X64PutU8(outBin, 109);
+    g = g && X64PutU8(outBin, 1) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0);
+
+    using var secBuf = Arena.Scratch(256.KB);
+
+    // Section 1 (Type): types 0..8 = (i64 x k) -> i64; optional type 9 = (i32 x 4) -> i32
+    secBuf.Reset();
+    u32 typeCnt = 9;
+    if (hasPrint) {
+        typeCnt = 10;
+    }
+    g = g && WasmPutUleb32(secBuf, typeCnt);
+    u32 ti = 0;
+    while (ti < 9 && g) {
+        g = g && X64PutU8(secBuf, 0x60) && WasmPutUleb32(secBuf, ti);
+        u32 pi = 0;
+        while (pi < ti && g) {
+            g = g && X64PutU8(secBuf, 0x7E);
+            pi = AddU32(pi, 1);
+        }
+        g = g && X64PutU8(secBuf, 1) && X64PutU8(secBuf, 0x7E);
+        ti = AddU32(ti, 1);
+    }
+    if (hasPrint) {
+        g = g && X64PutU8(secBuf, 0x60) && X64PutU8(secBuf, 4) && X64PutU8(secBuf, 0x7F) && X64PutU8(secBuf, 0x7F) && X64PutU8(secBuf, 0x7F) && X64PutU8(secBuf, 0x7F);
+        g = g && X64PutU8(secBuf, 1) && X64PutU8(secBuf, 0x7F);
+    }
+    g = g && WasmPutSection(outBin, 1, secBuf);
+
+    // Section 2 (Import): pruned completely when zero PrintStr/Print calls exist
+    if (hasPrint) {
+        secBuf.Reset();
+        g = g && WasmPutUleb32(secBuf, 1) && WasmPutStr(secBuf, "wasi_snapshot_preview1") && WasmPutStr(secBuf, "fd_write") && X64PutU8(secBuf, 0) && WasmPutUleb32(secBuf, 9);
+        g = g && WasmPutSection(outBin, 2, secBuf);
+    }
+
+    // Section 3 (Function)
+    u32 codeFnCount = AddU32(emittedFns, importCount);
+    secBuf.Reset();
+    g = g && WasmPutUleb32(secBuf, codeFnCount);
+    if (hasPrint) {
+        g = g && WasmPutUleb32(secBuf, 1);
+    }
+    fi = 0;
+    while (fi < fnOffs.LiveCount && g) {
+        if (fnOffs.TryGetAt(fi, out var fo1)) {
+            if (fo1.CodeOff != u32.MaxValue) {
+                g = g && WasmPutUleb32(secBuf, fo1.PrologueBytes);
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    g = g && WasmPutSection(outBin, 3, secBuf);
+
+    // Section 5 (Memory): min pages >= 1 covering WasmDataBase + rdata.UsedBytes
+    u32 memPages = AddU32(AddU32(WasmDataBase, rdata.UsedBytes), 65_535) / 65_536;
+    if (memPages == 0) {
+        memPages = 1;
+    }
+    secBuf.Reset();
+    g = g && WasmPutUleb32(secBuf, 1) && X64PutU8(secBuf, 0) && WasmPutUleb32(secBuf, memPages);
+    g = g && WasmPutSection(outBin, 5, secBuf);
+
+    // Section 7 (Export): "memory" + Main/main (or first reachable fn)
+    secBuf.Reset();
+    u32 expCnt = 1;
+    if (exportFnIdx != u32.MaxValue) {
+        expCnt = 2;
+    }
+    g = g && WasmPutUleb32(secBuf, expCnt) && WasmPutStr(secBuf, "memory") && X64PutU8(secBuf, 2) && WasmPutUleb32(secBuf, 0);
+    if (exportFnIdx != u32.MaxValue) {
+        g = g && WasmPutStr(secBuf, text.Get(exportFnName)) && X64PutU8(secBuf, 0) && WasmPutUleb32(secBuf, exportFnIdx);
+    }
+    g = g && WasmPutSection(outBin, 7, secBuf);
+
+    // Section 10 (Code)
+    using var codeSec = Arena.Scratch(12.MB);
+    using var fnBody = Arena.Scratch(1.MB);
+    g = g && WasmPutUleb32(codeSec, codeFnCount);
+    if (hasPrint) {
+        g = g && WasmEmitRtWriteStr(fnBody) && WasmPutUleb32(codeSec, fnBody.UsedBytes) && WasmCopyArena(codeSec, fnBody);
+    }
+    u32 totalSimd = 0;
+    u32 totalTraps = 0;
+    fi = 0;
+    while (fi < fnOffs.LiveCount && g) {
+        u32 wIdx2 = u32.MaxValue;
+        if (fnOffs.TryGetAt(fi, out var fo2)) {
+            wIdx2 = fo2.CodeOff;
+        }
+        if (wIdx2 != u32.MaxValue) {
+            WasmFnCounts fc = WasmLowerFnBody(
+                cfg,
+                fi,
+                hasPrint,
+                fns,
+                blocks,
+                insts,
+                ops,
+                phis,
+                phiArgs,
+                vregs,
+                consts,
+                strs,
+                fnOffs,
+                fnBody,
+            );
+
+            totalSimd = AddU32(totalSimd, fc.SimdOps);
+            totalTraps = AddU32(totalTraps, fc.TrapOps);
+            g = g && fc.Ok && WasmPutUleb32(codeSec, fnBody.UsedBytes) && WasmCopyArena(codeSec, fnBody);
+            if (fnOffs.TryGetAt(fi, out var fo3)) {
+                fo3.CodeBytes = fnBody.UsedBytes;
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    u32 codeBytes = codeSec.UsedBytes;
+    g = g && WasmPutSection(outBin, 10, codeSec);
+
+    // Section 11 (Data): B6 suffix-merged .rodata at linear offset 1024
+    if (rdata.UsedBytes > 0) {
+        secBuf.Reset();
+        g = g && WasmPutUleb32(secBuf, 1) && X64PutU8(secBuf, 0) && WasmI32Const(secBuf, WasmDataBase) && X64PutU8(secBuf, 0x0B);
+        g = g && WasmPutUleb32(secBuf, rdata.UsedBytes) && WasmCopyArena(secBuf, rdata);
+        g = g && WasmPutSection(outBin, 11, secBuf);
+    }
+
+    // Optional Custom "name" section (id 0)
+    if (cfg.EmitNameSection != 0 && emittedFns > 0) {
+        using var subBuf = Arena.Scratch(64.KB);
+        u32 nCap = emittedFns;
+        if (nCap > 512) {
+            nCap = 512;
+        }
+        g = g && WasmPutUleb32(subBuf, nCap);
+        u32 emittedN = 0;
+        fi = 0;
+        while (fi < fnOffs.LiveCount && emittedN < nCap && g) {
+            if (fnOffs.TryGetAt(fi, out var fon)) {
+                if (fon.CodeOff != u32.MaxValue) {
+                    g = g && WasmPutUleb32(subBuf, fon.CodeOff) && WasmPutStr(subBuf, text.Get(fon.Name));
+                    emittedN = AddU32(emittedN, 1);
+                }
+            }
+            fi = AddU32(fi, 1);
+        }
+        secBuf.Reset();
+        g = g && WasmPutStr(secBuf, "name") && X64PutU8(secBuf, 1) && WasmPutUleb32(secBuf, subBuf.UsedBytes) && WasmCopyArena(secBuf, subBuf);
+        g = g && WasmPutSection(outBin, 0, secBuf);
+    }
+
+    u32 vErrs = 0;
+    u32 firstErr = WasmErrOk;
+    if (!rd.Ok) {
+        vErrs = AddU32(vErrs, 1);
+        firstErr = WasmErrRdata;
+    }
+    if (!g) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == WasmErrOk) {
+            firstErr = WasmErrCode;
+        }
+    }
+    if (!WasmVerifyBinary(outBin)) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == WasmErrOk) {
+            firstErr = WasmErrSection;
+        }
+    }
+    return WasmReport {
+        Ok = vErrs == 0,
+        OutKind = cfg.OutKind,
+        Simd128Enabled = cfg.EnableSimd128,
+        FnCount = emittedFns,
+        ImportCount = importCount,
+        CodeBytes = codeBytes,
+        DataRawBytes = rd.RawBytes,
+        DataMergedBytes = rd.MergedBytes,
+        SuffixSavedBytes = rd.SavedBytes,
+        TotalBinBytes = outBin.UsedBytes,
+        SimdOps = totalSimd,
+        TrapOps = totalTraps,
+        MemoryPages = memPages,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+    };
+}
+
 claim "P5.6 Wasm32 codegen policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
