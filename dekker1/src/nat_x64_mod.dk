@@ -33,6 +33,7 @@ using Dekker1.Token;
 struct NatRdataRes {
     u32 Bytes;
     u32 Saved;
+    u8 Trunc;
 }
 
 u8 HexVal(u8 ch) {
@@ -80,8 +81,12 @@ bool SuffixEqAt(in Arena rdata, u32 tailOff, in Arena dec) {
     return rdata.ByteAt(AddU32(tailOff, dLen)) == 0;
 }
 
+bool NatBufTrunc(in Arena buf) {
+    return buf.CapacityBytes <= 32 || buf.UsedBytes >= SubU32(buf.CapacityBytes, 32);
+}
+
 NatRdataRes BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isWin64) {
-    NatRdataRes res = NatRdataRes { Bytes = 0, Saved = 0 };
+    NatRdataRes res = NatRdataRes { Bytes = 0, Saved = 0, Trunc = 0 };
     rdata.Reset();
     if (isWin64) {
         u32 z = 0;
@@ -96,6 +101,7 @@ NatRdataRes BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isW
         if (strs.TryGetAt(i, out var rs)) { sym = rs.SymId; }
         dec.Reset();
         DecodeStrInto(text.Get(sym), dec);
+        if (NatBufTrunc(dec)) { res.Trunc = 1; }
         u32 dLen = dec.UsedBytes;
         u32 off = u32.MaxValue;
         u8 merged = 0;
@@ -127,6 +133,7 @@ NatRdataRes BuildNatRdata(in Text text, X64RdataStrs strs, Arena rdata, bool isW
         i = AddU32(i, 1);
     }
     X64PadArena(rdata, 16, 0);
+    if (NatBufTrunc(rdata)) { res.Trunc = 1; }
     res.Bytes = rdata.UsedBytes;
     return res;
 }
@@ -282,6 +289,9 @@ pub NatReport NatEmitModuleX64(
         okBin = ObjPeBuildExecutableEx(xCfg, emptyRels, rdataStrs, emptyLines, NatBssBytes, 1, rdata, code, outBin);
     } else {
         okBin = ObjElfBuildExecutableEx(xCfg, emptyRels, rdataStrs, emptyLines, rdata, NatBssBytes, code, outBin);
+    }
+    if (rdRes.Trunc != 0 || NatBufTrunc(code) || NatBufTrunc(rdata) || NatBufTrunc(outBin) || rels.LiveCount >= 524_288 || rdataStrs.LiveCount >= 16_384) {
+        rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
     }
     rep.Ok = okBin && rep.VerifyErrors == 0;
     rep.FnCount = fns.LiveCount;

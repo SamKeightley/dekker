@@ -17,16 +17,18 @@ using Dekker1.NatRtX64;
 using Dekker1.NatX64Enc;
 using Dekker1.Token;
 
-pub void NatLocalSet(NatLocals locals, u32 idx, TextId name, u8 tyKind, u32 tyIdx, u32 byteSize, u32 stackOff, u8 passPtr, u8 isCursor, u32 regLocalIdx, u32 scopeDepth) {
-    if (idx >= 1_024) { return; }
+pub bool NatLocalSet(NatLocals locals, u32 idx, TextId name, u8 tyKind, u32 tyIdx, u32 byteSize, u32 stackOff, u8 passPtr, u8 isCursor, u32 regLocalIdx, u32 scopeDepth) {
+    if (idx >= 1_024) { return false; }
     while (locals.LiveCount <= idx) {
-        if (locals.Spawn().Slot == u32.MaxValue) { return; }
+        if (locals.Spawn().Slot == u32.MaxValue) { return false; }
     }
     if (locals.TryGetAt(idx, out var l)) {
         l.Name = name; l.TyKind = tyKind; l.TyIdx = tyIdx; l.ByteSize = byteSize;
         l.StackOff = stackOff; l.PassPtr = passPtr; l.IsCursor = isCursor;
         l.RegLocalIdx = regLocalIdx; l.ScopeDepth = scopeDepth;
+        return true;
     }
+    return false;
 }
 
 pub u32 NatLocalFind(in NatLocals locals, u32 count, TextId name) {
@@ -40,14 +42,16 @@ pub u32 NatLocalFind(in NatLocals locals, u32 count, TextId name) {
     return u32.MaxValue;
 }
 
-pub void NatRaiiSet(NatRaii raii, u32 idx, u8 kind, u32 stackOff, u32 scopeDepth) {
-    if (idx >= 256) { return; }
+pub bool NatRaiiSet(NatRaii raii, u32 idx, u8 kind, u32 stackOff, u32 scopeDepth) {
+    if (idx >= 256) { return false; }
     while (raii.LiveCount <= idx) {
-        if (raii.Spawn().Slot == u32.MaxValue) { return; }
+        if (raii.Spawn().Slot == u32.MaxValue) { return false; }
     }
     if (raii.TryGetAt(idx, out var r)) {
         r.Kind = kind; r.StackOff = stackOff; r.ScopeDepth = scopeDepth;
+        return true;
     }
+    return false;
 }
 
 pub void NatEmitRaiiRange(Arena c, NatRelocs rels, NatRtOffs rt, in NatRaii raii, u32 count, u32 fromIdx) {

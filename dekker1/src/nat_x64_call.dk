@@ -29,14 +29,14 @@ pub region NatCallArgs[512] {
     u8 IsAddr;
 }
 
-pub void NatCallArgSet(NatCallArgs args, u32 idx, u32 stackOff, u8 tyKind, u32 tyIdx, u32 byteSize, u8 isAddr) {
+pub bool NatCallArgSet(NatCallArgs args, u32 idx, u32 stackOff, u8 tyKind, u32 tyIdx, u32 byteSize, u8 isAddr) {
     if (idx >= 512) {
-        return;
+        return false;
     }
     while (args.LiveCount <= idx) {
         var sp = args.Spawn();
         if (sp.Slot == u32.MaxValue) {
-            return;
+            return false;
         }
     }
     if (args.TryGetAt(idx, out var a)) {
@@ -45,7 +45,9 @@ pub void NatCallArgSet(NatCallArgs args, u32 idx, u32 stackOff, u8 tyKind, u32 t
         a.TyIdx = tyIdx;
         a.ByteSize = byteSize;
         a.IsAddr = isAddr;
+        return true;
     }
+    return false;
 }
 
 u8 SysVArgReg(u32 idx) {
@@ -323,8 +325,11 @@ pub NatFnCtx NatEmitUserCall(
         u32 ptrSlot = ctx.FrameBytes;
         NatEncLeaRbp(c, 0, sretTmp);
         NatEncStoreRbp(c, ptrSlot, 0, 8);
-        NatCallArgSet(args, AddU32(sendBase, sendN), ptrSlot, NatTyU64, 0, 8, 1);
-        sendN = AddU32(sendN, 1);
+        if (NatCallArgSet(args, AddU32(sendBase, sendN), ptrSlot, NatTyU64, 0, 8, 1)) {
+            sendN = AddU32(sendN, 1);
+        } else {
+            ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+        }
     }
     u32 pi = 0;
     while (pi < argCount && pi < fn.ParamCount) {
@@ -358,8 +363,11 @@ pub NatFnCtx NatEmitUserCall(
             NatEncStoreRbp(c, pOff, 0, 8);
             aSlot = pOff;
         }
-        NatCallArgSet(args, AddU32(sendBase, sendN), aSlot, aKind, aIdx, aSz, 0);
-        sendN = AddU32(sendN, 1);
+        if (NatCallArgSet(args, AddU32(sendBase, sendN), aSlot, aKind, aIdx, aSz, 0)) {
+            sendN = AddU32(sendN, 1);
+        } else {
+            ctx.ErrCount = AddU32(ctx.ErrCount, 1);
+        }
         pi = AddU32(pi, 1);
     }
     NatEmitSysVCall(c, rels, args, sendBase, sendN, NatRelocFn, fnIdx);
