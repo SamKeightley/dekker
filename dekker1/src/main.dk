@@ -1458,36 +1458,33 @@ u32 AppLoadAndVerifyDep(
 [Capability(Fs)]
 i32 AppTryNatCacheHit(
     str cacheDir, str outPath, in Arena manifestBuf, in MfstModules mods, Arena dirPrefix,
-    u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, in Text text, Arena srcBuf, Arena modHashesBuf, out bool outHit,
+    u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, in Text text, Arena srcBuf, Arena modHashesBuf,
 ) {
-    outHit = false;
     modHashesBuf.Reset();
-    if (!AppAppendModHash(manifestBuf, modHashesBuf)) { return 0; }
+    if (!AppAppendModHash(manifestBuf, modHashesBuf)) { return 2; }
     using var mpBuf = Arena.Scratch(4.KB);
     u32 mi = 0;
     while (mi < mods.LiveCount) {
         if (mods.TryGetAt(mi, out var m)) {
-            if (!AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), mpBuf)) { return 0; }
-            if (!ReadSourceFile(mpBuf.AsStr(), srcBuf)) { return 0; }
-            if (!AppAppendModHash(srcBuf, modHashesBuf)) { return 0; }
+            if (!AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), mpBuf)) { return 2; }
+            if (!ReadSourceFile(mpBuf.AsStr(), srcBuf)) { return 2; }
+            if (!AppAppendModHash(srcBuf, modHashesBuf)) { return 2; }
         }
         mi = AddU32(mi, 1);
     }
     using var keyHex = Arena.Scratch(256);
     using var cPath = Arena.Scratch(4.KB);
     NatCacheFormatKeyHex(modHashesBuf, targetId, outKind, optSize, dbgLines, keyHex);
-    if (!NatCacheBuildPath(cacheDir, keyHex.AsStr(), cPath)) { return 0; }
+    if (!NatCacheBuildPath(cacheDir, keyHex.AsStr(), cPath)) { return 2; }
     using var cBuf = Arena.Scratch(28.MB);
-    if (!ReadSourceFile(cPath.AsStr(), cBuf)) { return 0; }
+    if (!ReadSourceFile(cPath.AsStr(), cBuf)) { return 2; }
     using var outBin = Arena.Scratch(28.MB);
-    if (!NatCacheDecodeVerify(cBuf, keyHex.AsStr(), outBin)) { return 0; }
+    if (!NatCacheDecodeVerify(cBuf, keyHex.AsStr(), outBin)) { return 2; }
     if (!WriteBinaryFile(outPath, outBin)) {
         PrintStr("[ERROR] Failed to write cached native output file");
-        outHit = true;
         return 1;
     }
     PrintStr("[PASS] dekker1 native x64 cache hit (DKNAT01 SHA-256 verified)!");
-    outHit = true;
     return 0;
 }
 
@@ -1619,9 +1616,8 @@ i32 AppProcessPackageEx(
         u8 cKind = X64OutElf64;
         if (mode == 11) { cTgt = 0; cKind = X64OutPe32Plus; } else if (cTgt == 0) { cTgt = 1; }
         if (cTgt <= 1) {
-            bool cHit = false;
-            i32 cRc = AppTryNatCacheHit(headerPath, outPath, manifestBuf, mods, dirPrefix, cTgt, cKind, optSize.ClampTo<u8>(), ((proveJson >> 20) & 1).ClampTo<u8>(), text, srcBuf, modHashesBuf, out cHit);
-            if (cHit) { return cRc; }
+            i32 cRc = AppTryNatCacheHit(headerPath, outPath, manifestBuf, mods, dirPrefix, cTgt, cKind, optSize.ClampTo<u8>(), ((proveJson >> 20) & 1).ClampTo<u8>(), text, srcBuf, modHashesBuf);
+            if (cRc != 2) { return cRc; }
         }
     }
 
