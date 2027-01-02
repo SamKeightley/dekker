@@ -111,7 +111,7 @@ pub u32 NatEmitFnBody(
     NatFnCtx ctx = NatFnCtx {
         FnIdx = fnIdx, FrameBytes = 0, MaxFrameBytes = 0, SretOff = 0,
         LocalBase = 0, RaiiBase = 0, ScopeDepth = 0,
-        RetPatchHead = u32.MaxValue, ErrCount = 0, TargetId = targetId,
+        RetPatchHead = u32.MaxValue, ErrCount = 0, TargetId = targetId, LastKind = 0, LastIdx = 0, LastSz = 0,
     };
     u32 patchCnt = 0;
     u32 regArgIdx = 0;
@@ -195,7 +195,7 @@ pub u32 NatEmitFnBody(
                 u32 jNextArm = u32.MaxValue;
                 if (arm.PatKind != 0 && arm.PatExpr != u32.MaxValue) {
                     NatValTy pTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
-                    ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, arm.PatExpr, 0, out pTy);
+                    ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, arm.PatExpr, 0); pTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
                     NatEncLoadRbp(c, 1, sFrm, 8, false);
                     EncCmpRR(c, 1, 0);
                     jNextArm = NatEncJccRel32(c, 133);
@@ -261,7 +261,7 @@ pub u32 NatEmitFnBody(
                 if (initKind == NatTyArena || initKind == NatTyText) {
                     NatValTy cTy = NatValTy { Kind = NatTyU32, Idx = 0, ByteSize = 4 };
                     if (capExpr != u32.MaxValue) {
-                        ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, capExpr, 0, out cTy);
+                        ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, capExpr, 0); cTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
                     } else { EncMovImm32(c, 0, 65_536); }
                     EncMovRR(c, 6, 0);
                     NatEncLeaRbp(c, 7, vOff);
@@ -284,7 +284,7 @@ pub u32 NatEmitFnBody(
                 NatTyRef tr = NatResolveTy(text, enums, structs, regs, st.VarType);
                 NatValTy rhsTy = NatValTy { Kind = tr.Kind, Idx = tr.Idx, ByteSize = tr.ByteSize };
                 if (st.InitExpr != u32.MaxValue) {
-                    ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.InitExpr, 0, out rhsTy);
+                    ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.InitExpr, 0); rhsTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
                     if (tr.Kind == NatTyVoid || StrEq(text.Get(st.VarType), "var")) {
                         tr = NatTyRef { Kind = rhsTy.Kind, Idx = rhsTy.Idx, ByteSize = rhsTy.ByteSize, Align = 8 };
                     }
@@ -303,12 +303,12 @@ pub u32 NatEmitFnBody(
         } else if (st.Tag == StmtsTag.Assign) {
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy lhsTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
-            ctx = NatEmitLValueAddr(c, ctx, text, exprs, structs, sFields, regs, rCols, locals, lvalChain, st.TargetExpr, out lhsTy);
+            ctx = NatEmitLValueAddr(c, ctx, text, exprs, structs, sFields, regs, rCols, locals, lvalChain, st.TargetExpr); lhsTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             ctx = NatEncFrameAlloc(ctx, 8);
             u32 addrSlot = ctx.FrameBytes;
             NatEncStoreRbp(c, addrSlot, 7, 8);
             NatValTy rhsTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
-            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ValueExpr, 0, out rhsTy);
+            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ValueExpr, 0); rhsTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             NatEncLoadRbp(c, 7, addrSlot, 8, false);
             if (st.AssignOp == TokenKind.Assign) {
                 if (lhsTy.Kind == NatTyStruct && lhsTy.ByteSize > 8) { NatEncCopyMem(c, 7, 0, lhsTy.ByteSize); }
@@ -317,7 +317,7 @@ pub u32 NatEmitFnBody(
                 EncMovRR(c, 1, 0);
                 NatEncLoadMemDisp(c, 0, 7, 0, lhsTy.ByteSize, NatTyIsSigned(lhsTy.Kind));
                 NatValTy tmpTy = lhsTy;
-                NatEmitBinaryOp(c, rels, rt, AssignToBinOp(st.AssignOp), lhsTy, rhsTy, out tmpTy);
+                tmpTy = NatEmitBinaryOp(c, rels, rt, AssignToBinOp(st.AssignOp), lhsTy, rhsTy);
                 NatEncLoadRbp(c, 7, addrSlot, 8, false);
                 NatEncStoreMemDisp(c, 7, 0, 0, lhsTy.ByteSize);
             }
@@ -325,12 +325,12 @@ pub u32 NatEmitFnBody(
         } else if (st.Tag == StmtsTag.ExprStmt) {
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy dTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
-            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ExprSlot, 0, out dTy);
+            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ExprSlot, 0); dTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
         } else if (st.Tag == StmtsTag.IfStmt) {
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy cTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
-            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0, out cTy);
+            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0); cTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             NrtB3(c, 72, 133, 192);
             u32 jF = NatEncJccRel32(c, 132);
@@ -341,7 +341,7 @@ pub u32 NatEmitFnBody(
             u32 topOff = c.UsedBytes;
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy wTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
-            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0, out wTy);
+            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0); wTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             NrtB3(c, 72, 133, 192);
             u32 jEx = NatEncJccRel32(c, 132);
@@ -365,7 +365,7 @@ pub u32 NatEmitFnBody(
         } else if (st.Tag == StmtsTag.SwitchStmt) {
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy scTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
-            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ScrutineeExpr, 0, out scTy);
+            ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ScrutineeExpr, 0); scTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
             if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             ctx = NatEncFrameAlloc(ctx, 8);
             u32 scSlot = ctx.FrameBytes;
@@ -375,7 +375,7 @@ pub u32 NatEmitFnBody(
             u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             if (st.ValueExpr != u32.MaxValue) {
                 NatValTy rTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
-                ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ValueExpr, 0, out rTy);
+                ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ValueExpr, 0); rTy = NatValTy { Kind = ctx.LastKind, Idx = ctx.LastIdx, ByteSize = ctx.LastSz };
                 if (fn.HasSret == 1) {
                     NatEncLoadRbp(c, 7, ctx.SretOff, 8, false);
                     NatEncCopyMem(c, 7, 0, fn.RetSize);
