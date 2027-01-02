@@ -78,8 +78,12 @@ void EncModRmSibDisp(Arena c, u8 reg, u8 baseReg, i32 disp) {
     u8 modBits = 2;
     if (disp == 0 && b != 5) {
         modBits = 0;
-    } else if (disp >= 0 - 128 && disp <= 127) {
-        modBits = 1;
+    } else if (disp <= 127) {
+        i32 lo = 0;
+        lo = lo - 128;
+        if (disp >= lo) {
+            modBits = 1;
+        }
     }
     X64PutU8(c, EncModRm(modBits, reg, b));
     if (b == 4) {

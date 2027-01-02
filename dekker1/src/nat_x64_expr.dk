@@ -31,16 +31,17 @@ pub region NatExprStk[512] {
     u32 Idx0;
     u32 Sz0;
     u32 SaveOff;
+    TokenKind Op0;
 }
 
-void EStkSet(NatExprStk stk, u32 idx, u32 eSlot, u8 st, u32 a0, u32 a1, u32 a2, u8 k0, u32 i0, u32 sz0, u32 saveOff) {
+void EStkSet(NatExprStk stk, u32 idx, u32 eSlot, u8 st, u32 a0, u32 a1, u32 a2, u8 k0, u32 i0, u32 sz0, u32 saveOff, TokenKind op0) {
     if (idx >= 512) { return; }
     while (stk.LiveCount <= idx) {
         if (stk.Spawn().Slot == u32.MaxValue) { return; }
     }
     if (stk.TryGetAt(idx, out var s)) {
         s.ExprSlot = eSlot; s.State = st; s.Aux0 = a0; s.Aux1 = a1; s.Aux2 = a2;
-        s.Kind0 = k0; s.Idx0 = i0; s.Sz0 = sz0; s.SaveOff = saveOff;
+        s.Kind0 = k0; s.Idx0 = i0; s.Sz0 = sz0; s.SaveOff = saveOff; s.Op0 = op0;
     }
 }
 
@@ -145,14 +146,15 @@ pub NatFnCtx NatEmitExpr(
     NatValTy curTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
     u32 curLocIdx = u32.MaxValue;
     u32 sp = 0;
-    EStkSet(stk, sp, rootExpr, 0, 0, 0, 0, 0, 0, 0, 0);
+    EStkSet(stk, sp, rootExpr, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof);
     sp = 1;
     while (sp > 0) {
         sp = SubU32(sp, 1);
         u32 eSlot = 0; u8 st = 0; u32 a0 = 0; u32 a1 = 0; u32 a2 = 0; u8 k0 = 0; u32 i0 = 0; u32 sz0 = 0; u32 sv = 0;
+        TokenKind op0 = TokenKind.Eof;
         if (!stk.TryGetAt(sp, out var fr)) { break; }
         eSlot = fr.ExprSlot; st = fr.State; a0 = fr.Aux0; a1 = fr.Aux1; a2 = fr.Aux2;
-        k0 = fr.Kind0; i0 = fr.Idx0; sz0 = fr.Sz0; sv = fr.SaveOff;
+        k0 = fr.Kind0; i0 = fr.Idx0; sz0 = fr.Sz0; sv = fr.SaveOff; op0 = fr.Op0;
         if (st == 0) {
             curLocIdx = u32.MaxValue;
             if (!exprs.TryGetAt(eSlot, out var e)) { EncXorRR(c, 0, 0); curTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 }; continue; }
@@ -180,16 +182,20 @@ pub NatFnCtx NatEmitExpr(
             } else if (e.Tag == ExprsTag.OutVar) {
                 u32 oli = NatLocalFind(locals, ctx.LocalBase, e.Sym);
                 if (oli != u32.MaxValue) {
-                    if (locals.TryGetAt(oli, out var ol)) { NatEncLeaRbp(c, 0, ol.StackOff); curTy = NatValTy { Kind = ol.TyKind, Idx = ol.TyIdx, ByteSize = 8 }; }
+                    if (locals.TryGetAt(oli, out var ol)) {
+                        if (ol.PassPtr != 0) { NatEncLoadRbp(c, 0, ol.StackOff, 8, false); }
+                        else { NatEncLeaRbp(c, 0, ol.StackOff); }
+                        curTy = NatValTy { Kind = ol.TyKind, Idx = ol.TyIdx, ByteSize = 8 };
+                    }
                 }
             } else if (e.Tag == ExprsTag.Unary) {
-                EStkSet(stk, sp, eSlot, 1, e.OpKind.ProvenTo<u32>(), 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, e.RhsExpr, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 1, 0, 0, 0, 0, 0, 0, 0, e.OpKind); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, e.RhsExpr, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             } else if (e.Tag == ExprsTag.NumericConversion) {
                 u8 dk = ParseConvKind(text.Get(e.ConversionTarget));
                 u32 isCl = 0; if (e.ConversionKind == 1) { isCl = 1; }
-                EStkSet(stk, sp, eSlot, 2, dk.ProvenTo<u32>(), isCl, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, e.ConversionSource, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 2, dk.ProvenTo<u32>(), isCl, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, e.ConversionSource, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             } else if (e.Tag == ExprsTag.Field) {
                 bool handled = false;
                 if (exprs.TryGetAt(e.BaseExpr, out var be)) {
@@ -198,13 +204,13 @@ pub NatFnCtx NatEmitExpr(
                     }
                 }
                 if (!handled) {
-                    EStkSet(stk, sp, eSlot, 3, e.FieldName, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
-                    EStkSet(stk, sp, e.BaseExpr, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                    EStkSet(stk, sp, eSlot, 3, e.FieldName, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
+                    EStkSet(stk, sp, e.BaseExpr, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
                 }
             } else if (e.Tag == ExprsTag.Binary) {
                 ctx = NatEncFrameAlloc(ctx, 8);
-                EStkSet(stk, sp, eSlot, 4, e.OpKind.ProvenTo<u32>(), e.RhsExpr, 0, 0, 0, 0, ctx.FrameBytes); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, e.LhsExpr, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 4, 0, e.RhsExpr, 0, 0, 0, 0, ctx.FrameBytes, e.OpKind); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, e.LhsExpr, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             } else if (e.Tag == ExprsTag.StructLit) {
                 u32 si = NatFindStruct(structs, e.TypeName);
                 u32 sSz = 8;
@@ -213,7 +219,7 @@ pub NatFnCtx NatEmitExpr(
                 u32 tmpOff = ctx.FrameBytes;
                 NatEncLeaRbp(c, 7, tmpOff); NatEncZeroMem(c, 7, sSz);
                 if (e.FieldFirst != u32.MaxValue) {
-                    EStkSet(stk, sp, eSlot, 6, e.FieldFirst, si, 0, 0, 0, sSz, tmpOff); sp = AddU32(sp, 1);
+                    EStkSet(stk, sp, eSlot, 6, e.FieldFirst, si, 0, 0, 0, sSz, tmpOff, TokenKind.Eof); sp = AddU32(sp, 1);
                 } else {
                     NatEncLeaRbp(c, 0, tmpOff);
                     if (sSz <= 8) { NatEncLoadMemDisp(c, 0, 0, 0, sSz, false); }
@@ -250,7 +256,7 @@ pub NatFnCtx NatEmitExpr(
                         if (tg0.NextArg != u32.MaxValue) {
                             if (argLinks.TryGetAt(tg0.NextArg, out var tg1)) {
                                 if (exprs.TryGetAt(tg1.ExprSlot, out var ov)) {
-                                    if (ov.Tag == ExprsTag.OutVar && NatLocalFind(locals, ctx.LocalBase, ov.Sym) == u32.MaxValue) {
+                                    if (ov.Tag == ExprsTag.OutVar) {
                                         u8 rk = NatTyRegion; u32 ri = 0;
                                         if (locals.TryGetAt(cTgt, out var rLoc)) { rk = rLoc.TyKind; ri = rLoc.TyIdx; }
                                         ctx = NatEncFrameAlloc(ctx, 8);
@@ -263,12 +269,12 @@ pub NatFnCtx NatEmitExpr(
                     }
                 }
                 u32 argBase = callArgBase;
-                EStkSet(stk, sp, e.ArgFirst, 7, argBase, 0, rOff, ck, cTgt, e.ArgCount, mSym);
+                EStkSet(stk, sp, e.ArgFirst, 7, argBase, 0, rOff, ck, cTgt, e.ArgCount, mSym, TokenKind.Eof);
                 sp = AddU32(sp, 1);
                 callArgBase = AddU32(callArgBase, AddU32(e.ArgCount, 8));
             }
         } else if (st == 1) {
-            NatEmitUnaryOp(c, a0.ClampTo<TokenKind>(), curTy);
+            NatEmitUnaryOp(c, op0, curTy);
             curLocIdx = u32.MaxValue;
         } else if (st == 2) {
             NatEmitClampCast(c, curTy.Kind, a0.ClampTo<u8>(), a1 != 0);
@@ -278,30 +284,30 @@ pub NatFnCtx NatEmitExpr(
             NatEmitFieldRead(c, text, structs, sFields, regs, rCols, locals, curTy, curLocIdx, a0, out curTy);
             curLocIdx = u32.MaxValue;
         } else if (st == 4) {
-            if (a0 == 33 || a0 == 34) {
+            if (op0 == TokenKind.AndAnd || op0 == TokenKind.OrOr) {
                 NrtB3(c, 72, 133, 192);
-                u8 cc = 132; if (a0 == 34) { cc = 133; }
+                u8 cc = 132; if (op0 == TokenKind.OrOr) { cc = 133; }
                 u32 jSc = NatEncJccRel32(c, cc);
-                EStkSet(stk, sp, eSlot, 5, a0, jSc, 0, curTy.Kind, curTy.Idx, curTy.ByteSize, sv); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, a1, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 5, 0, jSc, 0, curTy.Kind, curTy.Idx, curTy.ByteSize, sv, op0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, a1, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             } else {
                 NatEncStoreRbp(c, sv, 0, 8);
-                EStkSet(stk, sp, eSlot, 5, a0, 0, 0, curTy.Kind, curTy.Idx, curTy.ByteSize, sv); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, a1, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 5, 0, 0, 0, curTy.Kind, curTy.Idx, curTy.ByteSize, sv, op0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, a1, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             }
         } else if (st == 5) {
-            if (a0 == 33 || a0 == 34) {
+            if (op0 == TokenKind.AndAnd || op0 == TokenKind.OrOr) {
                 NrtB3(c, 72, 133, 192); EncSetcc(c, 149, 0);
                 u32 jEnd = NatEncJmpRel32(c);
                 NrtPatchJ32(c, a1, c.UsedBytes);
-                if (a0 == 33) { EncXorRR(c, 0, 0); } else { EncMovImm32(c, 0, 1); }
+                if (op0 == TokenKind.AndAnd) { EncXorRR(c, 0, 0); } else { EncMovImm32(c, 0, 1); }
                 NrtPatchJ32(c, jEnd, c.UsedBytes);
                 curTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
             } else {
                 EncMovRR(c, 1, 0);
                 NatEncLoadRbp(c, 0, sv, 8, false);
                 NatValTy lTy = NatValTy { Kind = k0, Idx = i0, ByteSize = sz0 };
-                NatEmitBinaryOp(c, rels, rt, a0.ClampTo<TokenKind>(), lTy, curTy, out curTy);
+                NatEmitBinaryOp(c, rels, rt, op0, lTy, curTy, out curTy);
             }
             curLocIdx = u32.MaxValue;
         } else if (st == 6) {
@@ -320,8 +326,8 @@ pub NatFnCtx NatEmitExpr(
                 if (sz0 <= 8) { NatEncLoadMemDisp(c, 0, 0, 0, sz0, false); }
                 curTy = NatValTy { Kind = NatTyStruct, Idx = a1, ByteSize = sz0 };
             } else if (argLinks.TryGetAt(a0, out var lk)) {
-                EStkSet(stk, sp, eSlot, 6, lk.NextArg, a1, lk.FieldName, 0, 0, sz0, sv); sp = AddU32(sp, 1);
-                EStkSet(stk, sp, lk.ExprSlot, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, eSlot, 6, lk.NextArg, a1, lk.FieldName, 0, 0, sz0, sv, TokenKind.Eof); sp = AddU32(sp, 1);
+                EStkSet(stk, sp, lk.ExprSlot, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
             }
         } else if (st == 7) {
             if (a1 > 0) {
@@ -331,8 +337,41 @@ pub NatFnCtx NatEmitExpr(
             }
             if (eSlot != u32.MaxValue) {
                 if (argLinks.TryGetAt(eSlot, out var al)) {
-                    EStkSet(stk, sp, al.NextArg, 7, a0, AddU32(a1, 1), a2, k0, i0, sz0, sv); sp = AddU32(sp, 1);
-                    EStkSet(stk, sp, al.ExprSlot, 0, 0, 0, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
+                    bool isOutArg = false;
+                    if (k0 == 2) {
+                        if (fns.TryGetAt(i0, out var fnC)) {
+                            if (a1 < fnC.ParamCount) {
+                                if (fnParams.TryGetAt(AddU32(fnC.ParamFirst, a1), out var fpC)) {
+                                    if (fpC.PassPtr == 2) {
+                                        if (exprs.TryGetAt(al.ExprSlot, out var ae)) {
+                                            if (ae.Tag == ExprsTag.OutVar || ae.Tag == ExprsTag.Ident) {
+                                                u32 ali = NatLocalFind(locals, ctx.LocalBase, ae.Sym);
+                                                if (ali == u32.MaxValue && ae.Tag == ExprsTag.OutVar) {
+                                                    u32 nSz = fpC.ByteSize; if (nSz < 8) { nSz = 8; }
+                                                    ctx = NatEncFrameAlloc(ctx, nSz);
+                                                    NatLocalSet(locals, ctx.LocalBase, ae.Sym, fpC.TyKind, fpC.TyIdx, fpC.ByteSize, ctx.FrameBytes, 0, 0, u32.MaxValue, 0);
+                                                    ali = ctx.LocalBase;
+                                                    ctx.LocalBase = AddU32(ctx.LocalBase, 1);
+                                                }
+                                                if (ali != u32.MaxValue) {
+                                                    if (locals.TryGetAt(ali, out var alLoc)) {
+                                                        if (alLoc.PassPtr != 0) { NatEncLoadRbp(c, 0, alLoc.StackOff, 8, false); }
+                                                        else { NatEncLeaRbp(c, 0, alLoc.StackOff); }
+                                                        curTy = NatValTy { Kind = alLoc.TyKind, Idx = alLoc.TyIdx, ByteSize = 8 };
+                                                        isOutArg = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    EStkSet(stk, sp, al.NextArg, 7, a0, AddU32(a1, 1), a2, k0, i0, sz0, sv, TokenKind.Eof); sp = AddU32(sp, 1);
+                    if (!isOutArg) {
+                        EStkSet(stk, sp, al.ExprSlot, 0, 0, 0, 0, 0, 0, 0, 0, TokenKind.Eof); sp = AddU32(sp, 1);
+                    }
                 }
             } else {
                 str mStr = text.Get(sv);

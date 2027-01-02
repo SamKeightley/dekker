@@ -58,8 +58,8 @@ void LStkSet(NatLoopStk lstk, u32 idx, u32 contOff, u32 brkHead, u32 raiiBase) {
 
 u8 SysVInReg(u32 idx) {
     switch (idx) {
-        case 0: return 7; case 1: return 6; case 2: return 2;
-        case 3: return 1; case 4: return 8; default: return 9;
+        case 0: { return 7; } case 1: { return 6; } case 2: { return 2; }
+        case 3: { return 1; } case 4: { return 8; } default: { return 9; }
     }
 }
 
@@ -91,7 +91,7 @@ pub u32 NatEmitFnBody(
     in Text text, in Decls decls, in Stmts stmts, in SwitchArms arms, in Exprs exprs, in ArgLinks argLinks,
     in NatEnums enums, in NatEnumVals enumVals, in NatConsts consts,
     in NatStructs structs, in NatStructFields sFields, in NatRegions regs, in NatRegionCols rCols,
-    in NatFns fns, in NatFnParams fnParams, X64RdataStrs rdataStrs, Arena symMap,
+    NatFns fns, in NatFnParams fnParams, X64RdataStrs rdataStrs, Arena symMap,
     NatLocals locals, NatRaii raii, NatPatches patches, NatCallArgs callArgs,
     NatExprStk exprStk, NatLvalChain lvalChain, NatStmtStk sStk, NatLoopStk lStk,
 ) {
@@ -201,9 +201,7 @@ pub u32 NatEmitFnBody(
                     jNextArm = NatEncJccRel32(c, 133);
                 }
                 SStkSet(sStk, sp, u32.MaxValue, 4, arm.NextArm, a1, jNextArm, sLoc, sRaii, sFrm); sp = AddU32(sp, 1);
-                if (jNextArm != u32.MaxValue) {
-                    SStkSet(sStk, sp, u32.MaxValue, 5, jNextArm, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
-                }
+                SStkSet(sStk, sp, u32.MaxValue, 5, jNextArm, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
                 SStkSet(sStk, sp, u32.MaxValue, 1, 0, 0, 0, ctx.LocalBase, ctx.RaiiBase, ctx.FrameBytes); sp = AddU32(sp, 1);
                 SStkSet(sStk, sp, arm.BodyFirst, 0, u32.MaxValue, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
                 // Mark end-of-arm jump into switch end list handled via kind==5
@@ -220,7 +218,7 @@ pub u32 NatEmitFnBody(
                     }
                 }
             }
-            NrtPatchJ32(c, a0, c.UsedBytes);
+            if (a0 != u32.MaxValue) { NrtPatchJ32(c, a0, c.UsedBytes); }
             continue;
         }
         if (stSlot == u32.MaxValue) { continue; }
@@ -231,7 +229,7 @@ pub u32 NatEmitFnBody(
         if (st.Tag == StmtsTag.VarDecl) {
             bool isInit = false;
             u8 initKind = 0; u32 initIdx = 0; u32 initSz = 8; u32 capExpr = u32.MaxValue;
-            if (st.IsUsing != 0 && st.InitExpr != u32.MaxValue) {
+            if (st.InitExpr != u32.MaxValue) {
                 if (exprs.TryGetAt(st.InitExpr, out var ie)) {
                     if (ie.Tag == ExprsTag.Call) {
                         if (exprs.TryGetAt(ie.CalleeExpr, out var ice)) {
@@ -278,8 +276,10 @@ pub u32 NatEmitFnBody(
                 }
                 NatLocalSet(locals, ctx.LocalBase, st.VarName, initKind, initIdx, initSz, vOff, 0, 0, u32.MaxValue, 0);
                 ctx.LocalBase = AddU32(ctx.LocalBase, 1);
-                NatRaiiSet(raii, ctx.RaiiBase, initKind, vOff, 0);
-                ctx.RaiiBase = AddU32(ctx.RaiiBase, 1);
+                if (st.IsUsing != 0) {
+                    NatRaiiSet(raii, ctx.RaiiBase, initKind, vOff, 0);
+                    ctx.RaiiBase = AddU32(ctx.RaiiBase, 1);
+                }
             } else {
                 NatTyRef tr = NatResolveTy(text, enums, structs, regs, st.VarType);
                 NatValTy rhsTy = NatValTy { Kind = tr.Kind, Idx = tr.Idx, ByteSize = tr.ByteSize };
@@ -370,15 +370,21 @@ pub u32 NatEmitFnBody(
                     NatEncCopyMem(c, 7, 0, fn.RetSize);
                 }
             }
-            NatEmitRaiiRange(c, rels, rt, raii, ctx.RaiiBase, 0);
+            if (ctx.RaiiBase > 0) {
+                ctx = NatEncFrameAlloc(ctx, 8);
+                u32 retTmp = ctx.FrameBytes;
+                NatEncStoreRbp(c, retTmp, 0, 8);
+                NatEmitRaiiRange(c, rels, rt, raii, ctx.RaiiBase, 0);
+                NatEncLoadRbp(c, 0, retTmp, 8, false);
+            }
             u32 jR = NatEncJmpRel32(c);
             ctx.RetPatchHead = NatPatchSet(patches, patchCnt, jR, ctx.RetPatchHead);
             patchCnt = AddU32(patchCnt, 1);
         }
     }
+    NatEmitRaiiRange(c, rels, rt, raii, ctx.RaiiBase, 0);
     u32 epiOff = c.UsedBytes;
     PatchListLocal(c, patches, ctx.RetPatchHead, epiOff);
-    NatEmitRaiiRange(c, rels, rt, raii, ctx.RaiiBase, 0);
     NrtB2(c, 201, 195);
     NrtPatchU32(c, subDispOff, NatAlignUp(ctx.MaxFrameBytes, 16));
     if (fns.TryGetAt(fnIdx, out var fnEnd)) { fnEnd.CodeLen = SubU32(c.UsedBytes, codeStart); }
