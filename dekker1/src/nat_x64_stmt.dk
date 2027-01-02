@@ -301,6 +301,7 @@ pub u32 NatEmitFnBody(
                 ctx.LocalBase = AddU32(ctx.LocalBase, 1);
             }
         } else if (st.Tag == StmtsTag.Assign) {
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy lhsTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
             ctx = NatEmitLValueAddr(c, ctx, text, exprs, structs, sFields, regs, rCols, locals, lvalChain, st.TargetExpr, out lhsTy);
             ctx = NatEncFrameAlloc(ctx, 8);
@@ -320,12 +321,17 @@ pub u32 NatEmitFnBody(
                 NatEncLoadRbp(c, 7, addrSlot, 8, false);
                 NatEncStoreMemDisp(c, 7, 0, 0, lhsTy.ByteSize);
             }
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
         } else if (st.Tag == StmtsTag.ExprStmt) {
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy dTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
             ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ExprSlot, 0, out dTy);
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
         } else if (st.Tag == StmtsTag.IfStmt) {
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy cTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
             ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0, out cTy);
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             NrtB3(c, 72, 133, 192);
             u32 jF = NatEncJccRel32(c, 132);
             SStkSet(sStk, sp, u32.MaxValue, 2, jF, st.ElseFirst, 0, ctx.LocalBase, ctx.RaiiBase, ctx.FrameBytes); sp = AddU32(sp, 1);
@@ -333,8 +339,10 @@ pub u32 NatEmitFnBody(
             SStkSet(sStk, sp, st.ThenFirst, 0, u32.MaxValue, 0, 0, 0, 0, 0); sp = AddU32(sp, 1);
         } else if (st.Tag == StmtsTag.WhileStmt) {
             u32 topOff = c.UsedBytes;
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy wTy = NatValTy { Kind = NatTyBool, Idx = 0, ByteSize = 1 };
             ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.CondExpr, 0, out wTy);
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             NrtB3(c, 72, 133, 192);
             u32 jEx = NatEncJccRel32(c, 132);
             LStkSet(lStk, lp, topOff, u32.MaxValue, ctx.RaiiBase); lp = AddU32(lp, 1);
@@ -355,13 +363,16 @@ pub u32 NatEmitFnBody(
                 NrtPatchJ32(c, jC, clp.ContOff);
             }
         } else if (st.Tag == StmtsTag.SwitchStmt) {
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             NatValTy scTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
             ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ScrutineeExpr, 0, out scTy);
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             ctx = NatEncFrameAlloc(ctx, 8);
             u32 scSlot = ctx.FrameBytes;
             NatEncStoreRbp(c, scSlot, 0, 8);
             SStkSet(sStk, sp, u32.MaxValue, 4, st.ArmFirst, u32.MaxValue, 0, scTy.Kind.ProvenTo<u32>(), ctx.RaiiBase, scSlot); sp = AddU32(sp, 1);
         } else if (st.Tag == StmtsTag.ReturnStmt) {
+            u32 svL = ctx.LocalBase; u32 svF = ctx.FrameBytes;
             if (st.ValueExpr != u32.MaxValue) {
                 NatValTy rTy = NatValTy { Kind = NatTyVoid, Idx = 0, ByteSize = 0 };
                 ctx = NatEmitExpr(c, rels, rt, ctx, text, exprs, argLinks, enums, enumVals, consts, structs, sFields, regs, rCols, fns, fnParams, rdataStrs, symMap, locals, callArgs, exprStk, st.ValueExpr, 0, out rTy);
@@ -377,6 +388,7 @@ pub u32 NatEmitFnBody(
                 NatEmitRaiiRange(c, rels, rt, raii, ctx.RaiiBase, 0);
                 NatEncLoadRbp(c, 0, retTmp, 8, false);
             }
+            if (ctx.LocalBase == svL) { ctx.FrameBytes = svF; }
             u32 jR = NatEncJmpRel32(c);
             ctx.RetPatchHead = NatPatchSet(patches, patchCnt, jR, ctx.RetPatchHead);
             patchCnt = AddU32(patchCnt, 1);

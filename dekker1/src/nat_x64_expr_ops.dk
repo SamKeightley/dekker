@@ -76,11 +76,11 @@ pub u32 NatPatchSet(NatPatches patches, u32 idx, u32 patchOff, u32 nextPatch) {
 }
 
 void EmitClampRange(Arena c, u64 lo, u64 hi, bool isSigned) {
-    EncMovImm64(c, 1, hi);
+    NatEncMovImmU64(c, 1, hi);
     EncCmpRR(c, 0, 1);
     if (isSigned) {
         EncCmovcc(c, 79, 0, 1);
-        EncMovImm64(c, 1, lo);
+        NatEncMovImmU64(c, 1, lo);
         EncCmpRR(c, 0, 1);
         EncCmovcc(c, 76, 0, 1);
     } else {
@@ -171,11 +171,11 @@ void EmitTrapIfOutOfWidth(Arena c, NatRelocs rels, NatRtOffs rt, u8 tyKind) {
     else if (sz == 2 && !sg) { hi = 65_535; }
     else if (sz == 2 && sg) { hi = 32_767; lo = 18_446_744_073_709_518_848; }
     else if (sz == 4 && sg) { hi = 2_147_483_647; lo = 18_446_744_071_562_067_968; }
-    EncMovImm64(c, 2, hi);
+    NatEncMovImmU64(c, 2, hi);
     EncCmpRR(c, 0, 2);
     if (sg) {
         NrtJccRt(c, rels, 143, rt.Trap);
-        EncMovImm64(c, 2, lo);
+        NatEncMovImmU64(c, 2, lo);
         EncCmpRR(c, 0, 2);
         NrtJccRt(c, rels, 140, rt.Trap);
     } else {
@@ -235,7 +235,7 @@ pub void NatEmitBinaryOp(Arena c, NatRelocs rels, NatRtOffs rt, TokenKind opKind
         if (sg) {
             NrtB4(c, 72, 131, 249, 255);
             u32 jOk = NrtJ8(c, 117);
-            EncMovImm64(c, 2, 9_223_372_036_854_775_808);
+            NatEncMovImmU64(c, 2, 9_223_372_036_854_775_808);
             EncCmpRR(c, 0, 2);
             NrtJccRt(c, rels, 132, rt.Trap);
             NrtPatchJ8(c, jOk, c.UsedBytes);
@@ -285,14 +285,14 @@ pub bool NatEmitTypeConst(Arena c, in Text text, in NatEnums enums, in NatEnumVa
         else if (StrEq(bn, "i32")) { k = NatTyI32; if (isMax) { val = 2_147_483_647; } else { val = 18_446_744_071_562_067_968; } }
         else if (StrEq(bn, "i64")) { k = NatTyI64; if (isMax) { val = 9_223_372_036_854_775_807; } else { val = 9_223_372_036_854_775_808; } }
         else { return false; }
-        EncMovImm64(c, 0, val);
+        NatEncMovImmU64(c, 0, val);
         outTy = NatValTy { Kind = k, Idx = 0, ByteSize = NatTyScalarBytes(k) };
         return true;
     }
     u32 ei = NatFindEnum(enums, baseSym);
     u64 ev = 0;
     if (ei != u32.MaxValue && NatFindEnumVal(enums, enumVals, ei, fieldSym, out ev) == 1) {
-        EncMovImm64(c, 0, ev);
+        NatEncMovImmU64(c, 0, ev);
         outTy = NatValTy { Kind = NatTyEnum, Idx = ei, ByteSize = 4 };
         return true;
     }

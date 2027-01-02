@@ -159,7 +159,7 @@ pub NatFnCtx NatEmitExpr(
             curLocIdx = u32.MaxValue;
             if (!exprs.TryGetAt(eSlot, out var e)) { EncXorRR(c, 0, 0); curTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 }; continue; }
             if (e.Tag == ExprsTag.IntLit) {
-                EncMovImm64(c, 0, AstParseU64Lit(text.Get(e.Raw)));
+                NatEncMovImmU64(c, 0, AstParseU64Lit(text.Get(e.Raw)));
                 curTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 };
             } else if (e.Tag == ExprsTag.BoolLit) {
                 EncMovImm32(c, 0, e.BoolVal);
@@ -176,7 +176,7 @@ pub NatFnCtx NatEmitExpr(
                 else {
                     u32 ci = NatFindConst(consts, e.Sym);
                     if (ci != u32.MaxValue) {
-                        if (consts.TryGetAt(ci, out var cn)) { EncMovImm64(c, 0, cn.Val); curTy = NatValTy { Kind = cn.TyKind, Idx = 0, ByteSize = NatTyScalarBytes(cn.TyKind) }; }
+                        if (consts.TryGetAt(ci, out var cn)) { NatEncMovImmU64(c, 0, cn.Val); curTy = NatValTy { Kind = cn.TyKind, Idx = 0, ByteSize = NatTyScalarBytes(cn.TyKind) }; }
                     } else { EncXorRR(c, 0, 0); curTy = NatValTy { Kind = NatTyU64, Idx = 0, ByteSize = 8 }; }
                 }
             } else if (e.Tag == ExprsTag.OutVar) {
