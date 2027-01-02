@@ -1,0 +1,382 @@
+//! Stage 1 Native Tier-1 x86-64 Compact Encoder, Frame & Local/RAII Helpers (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatX64Enc;
+
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.NatIr;
+using Dekker1.NatRtX64;
+using Dekker1.Token;
+
+pub struct NatFnCtx {
+    u32 FnIdx;
+    u32 FrameBytes;
+    u32 MaxFrameBytes;
+    u32 SretOff;
+    u32 LocalBase;
+    u32 RaiiBase;
+    u32 ScopeDepth;
+    u32 RetPatchHead;
+    u32 ErrCount;
+    u8 TargetId;
+}
+
+pub struct NatValTy {
+    u8 Kind;
+    u32 Idx;
+    u32 ByteSize;
+}
+
+[Static]
+pub region NatLocals[1_024] {
+    TextId Name;
+    u8 TyKind;
+    u32 TyIdx;
+    u32 ByteSize;
+    u32 StackOff;
+    u8 PassPtr;
+    u8 IsCursor;
+    u32 RegLocalIdx;
+    u32 ScopeDepth;
+}
+
+[Static]
+pub region NatRaii[256] {
+    u8 Kind;
+    u32 StackOff;
+    u32 ScopeDepth;
+}
+
+[Static]
+pub region NatPatches[4_096] {
+    u32 PatchOff;
+    u32 NextPatch;
+}
+
+pub NatFnCtx NatEncFrameAlloc(NatFnCtx ctxIn, u32 bytes) {
+    NatFnCtx ctx = ctxIn;
+    u32 sz = NatAlignUp(bytes, 8);
+    if (sz == 0) {
+        sz = 8;
+    }
+    ctx.FrameBytes = AddU32(ctx.FrameBytes, sz);
+    if (ctx.FrameBytes > ctx.MaxFrameBytes) {
+        ctx.MaxFrameBytes = ctx.FrameBytes;
+    }
+    return ctx;
+}
+
+void EncModRmSibDisp(Arena c, u8 reg, u8 baseReg, i32 disp) {
+    u8 b = baseReg & 7;
+    u8 modBits = 2;
+    if (disp == 0 && b != 5) {
+        modBits = 0;
+    } else if (disp >= 0 - 128 && disp <= 127) {
+        modBits = 1;
+    }
+    X64PutU8(c, EncModRm(modBits, reg, b));
+    if (b == 4) {
+        X64PutU8(c, 36);
+    }
+    if (modBits == 1) {
+        X64PutU8(c, (disp.ProvenTo<i64>() & 255).ClampTo<u8>());
+    } else if (modBits == 2) {
+        i64 m = disp.ProvenTo<i64>();
+        X64PutU32(c, (m & 4_294_967_295).ClampTo<u32>());
+    }
+}
+
+pub void NatEncLoadMemDisp(Arena c, u8 dstReg, u8 baseReg, i32 disp, u32 size, bool isSigned) {
+    if (size == 1) {
+        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
+        X64PutU8(c, 15);
+        if (isSigned) {
+            X64PutU8(c, 190);
+        } else {
+            X64PutU8(c, 182);
+        }
+    } else if (size == 2) {
+        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
+        X64PutU8(c, 15);
+        if (isSigned) {
+            X64PutU8(c, 191);
+        } else {
+            X64PutU8(c, 183);
+        }
+    } else if (size == 4) {
+        X64PutU8(c, EncRex(isSigned, dstReg, 0, baseReg));
+        if (isSigned) {
+            X64PutU8(c, 99);
+        } else {
+            X64PutU8(c, 139);
+        }
+    } else {
+        X64PutU8(c, EncRex(true, dstReg, 0, baseReg));
+        X64PutU8(c, 139);
+    }
+    EncModRmSibDisp(c, dstReg, baseReg, disp);
+}
+
+pub void NatEncStoreMemDisp(Arena c, u8 baseReg, i32 disp, u8 srcReg, u32 size) {
+    if (size == 1) {
+        X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
+        X64PutU8(c, 136);
+    } else if (size == 2) {
+        X64PutU8(c, 102);
+        if (srcReg >= 8 || baseReg >= 8) {
+            X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
+        }
+        X64PutU8(c, 137);
+    } else if (size == 4) {
+        if (srcReg >= 8 || baseReg >= 8) {
+            X64PutU8(c, EncRex(false, srcReg, 0, baseReg));
+        }
+        X64PutU8(c, 137);
+    } else {
+        X64PutU8(c, EncRex(true, srcReg, 0, baseReg));
+        X64PutU8(c, 137);
+    }
+    EncModRmSibDisp(c, srcReg, baseReg, disp);
+}
+
+i32 NegDisp(u32 negOff) {
+    i64 v = 0 - negOff.ProvenTo<i64>();
+    return v.ClampTo<i32>();
+}
+
+pub void NatEncLeaRbp(Arena c, u8 reg, u32 negOff) {
+    X64PutU8(c, EncRex(true, reg, 0, 5));
+    X64PutU8(c, 141);
+    EncModRmSibDisp(c, reg, 5, NegDisp(negOff));
+}
+
+pub void NatEncLoadRbp(Arena c, u8 reg, u32 negOff, u32 size, bool isSigned) {
+    NatEncLoadMemDisp(c, reg, 5, NegDisp(negOff), size, isSigned);
+}
+
+pub void NatEncStoreRbp(Arena c, u32 negOff, u8 reg, u32 size) {
+    NatEncStoreMemDisp(c, 5, NegDisp(negOff), reg, size);
+}
+
+pub void NatEncLoadMem(Arena c, u8 dstReg, u8 baseReg, u32 disp32, u32 size, bool isSigned) {
+    NatEncLoadMemDisp(c, dstReg, baseReg, disp32.ClampTo<i32>(), size, isSigned);
+}
+
+pub void NatEncStoreMem(Arena c, u8 baseReg, u32 disp32, u8 srcReg, u32 size) {
+    NatEncStoreMemDisp(c, baseReg, disp32.ClampTo<i32>(), srcReg, size);
+}
+
+// Clobbers rax, rcx, rdi
+pub void NatEncZeroMem(Arena c, u8 dstReg, u32 byteSize) {
+    EncMovRR(c, 7, dstReg);
+    EncXorRR(c, 0, 0);
+    EncMovImm32(c, 1, byteSize);
+    NrtB2(c, 243, 170);
+}
+
+// Clobbers rcx, rsi, rdi, r10, r11
+pub void NatEncCopyMem(Arena c, u8 dstReg, u8 srcReg, u32 byteSize) {
+    EncMovRR(c, 10, dstReg);
+    EncMovRR(c, 11, srcReg);
+    EncMovRR(c, 7, 10);
+    EncMovRR(c, 6, 11);
+    EncMovImm32(c, 1, byteSize);
+    NrtB2(c, 243, 164);
+}
+
+pub u32 NatEncJmpRel32(Arena c) {
+    X64PutU8(c, 233);
+    u32 p = c.UsedBytes;
+    X64PutU32(c, 0);
+    return p;
+}
+
+pub u32 NatEncJccRel32(Arena c, u8 cc) {
+    NrtB2(c, 15, cc);
+    u32 p = c.UsedBytes;
+    X64PutU32(c, 0);
+    return p;
+}
+
+pub u32 NatEncPatchAdd(NatPatches patches, u32 head, u32 patchOff) {
+    if (patches.LiveCount >= 4_096) {
+        return head;
+    }
+    var id = patches.Spawn();
+    if (patches.TryGet(id, out var p)) {
+        p.PatchOff = patchOff;
+        p.NextPatch = head;
+        return id.Slot;
+    }
+    return head;
+}
+
+pub void NatEncPatchList(Arena c, in NatPatches patches, u32 head, u32 targetOff) {
+    u32 cur = head;
+    u32 guard = 0;
+    while (cur != u32.MaxValue && guard < 4_096) {
+        if (!patches.TryGetAt(cur, out var p)) {
+            break;
+        }
+        NrtPatchJ32(c, p.PatchOff, targetOff);
+        cur = p.NextPatch;
+        guard = AddU32(guard, 1);
+    }
+}
+
+pub void NatEncCallRt(Arena c, NatRelocs rels, u32 rtOff) {
+    NrtCallRt(c, rels, rtOff);
+}
+
+pub void NatEncCallFn(Arena c, NatRelocs rels, u32 fnIdx) {
+    X64PutU8(c, 232);
+    NatAddReloc(rels, c.UsedBytes, NatRelocFn, fnIdx, 0);
+    X64PutU32(c, 0);
+}
+
+pub void NatEncLeaRdata(Arena c, NatRelocs rels, u32 strIdx, u8 reg) {
+    X64PutU8(c, EncRex(true, reg, 0, 0));
+    X64PutU8(c, 141);
+    X64PutU8(c, EncModRm(0, reg, 5));
+    NatAddReloc(rels, c.UsedBytes, NatRelocRdata, strIdx, 0);
+    X64PutU32(c, 0);
+}
+
+pub u32 NatEncFindLocal(in NatLocals locals, u32 localBase, TextId name) {
+    u32 n = locals.LiveCount;
+    while (n > localBase) {
+        n = SubU32(n, 1);
+        if (locals.TryGetAt(n, out var loc)) {
+            if (loc.Name == name) {
+                return n;
+            }
+        }
+    }
+    return u32.MaxValue;
+}
+
+pub u32 NatEncAddLocal(
+    NatLocals locals,
+    TextId name,
+    u8 tyKind,
+    u32 tyIdx,
+    u32 byteSize,
+    u32 stackOff,
+    u8 passPtr,
+    u8 isCursor,
+    u32 regLocalIdx,
+    u32 scopeDepth,
+) {
+    if (locals.LiveCount >= 1_024) {
+        return u32.MaxValue;
+    }
+    var id = locals.Spawn();
+    if (locals.TryGet(id, out var loc)) {
+        loc.Name = name;
+        loc.TyKind = tyKind;
+        loc.TyIdx = tyIdx;
+        loc.ByteSize = byteSize;
+        loc.StackOff = stackOff;
+        loc.PassPtr = passPtr;
+        loc.IsCursor = isCursor;
+        loc.RegLocalIdx = regLocalIdx;
+        loc.ScopeDepth = scopeDepth;
+        return id.Slot;
+    }
+    return u32.MaxValue;
+}
+
+// Emits RAII frees in reverse order from LiveCount-1 down to fromIdx (non-destructive)
+pub void NatEncEmitRaiiFrom(
+    Arena c,
+    NatRelocs rels,
+    NatRtOffs rt,
+    in NatRaii raii,
+    u32 fromIdx,
+) {
+    u32 n = raii.LiveCount;
+    while (n > fromIdx) {
+        n = SubU32(n, 1);
+        if (raii.TryGetAt(n, out var r)) {
+            NatEncLeaRbp(c, 7, r.StackOff);
+            if (r.Kind == NatTyArena) {
+                NrtCallRt(c, rels, rt.ArenaFree);
+            } else if (r.Kind == NatTyText) {
+                NrtCallRt(c, rels, rt.TextFree);
+            } else if (r.Kind == NatTyRegion) {
+                NrtCallRt(c, rels, rt.RegFree);
+            }
+        }
+    }
+}
+
+// Converts integer/bool value in rax from srcKind to dstKind (clamp or zero/sign extend)
+pub void NatEncCastVal(Arena c, u8 srcKind, u8 dstKind, bool isClamp) {
+    if (srcKind == dstKind) {
+        return;
+    }
+    bool dstSigned = NatTyIsSigned(dstKind);
+    u32 dstSz = NatTyScalarBytes(dstKind);
+    if (dstKind == NatTyBool) {
+        NrtB3(c, 72, 133, 192);
+        EncSetcc(c, 149, 0);
+        return;
+    }
+    if (isClamp && NatTyIsSigned(srcKind) && !dstSigned) {
+        NrtB3(c, 72, 133, 192);
+        u32 jPos = NrtJ8(c, 121);
+        EncXorRR(c, 0, 0);
+        NrtPatchJ8(c, jPos, c.UsedBytes);
+    }
+    if (dstSz == 1) {
+        if (isClamp) {
+            u64 mx = 255;
+            if (dstSigned) {
+                mx = 127;
+            }
+            EncMovImm32(c, 1, mx.ClampTo<u32>());
+            EncCmpRR(c, 0, 1);
+            u8 cc = 148;
+            if (dstSigned) {
+                cc = 78;
+                EncCmovcc(c, 79, 0, 1);
+                EncMovImm64(c, 1, 18_446_744_073_709_551_488);
+                EncCmpRR(c, 0, 1);
+                EncCmovcc(c, 76, 0, 1);
+                return;
+            }
+            EncCmovcc(c, 71, 0, 1);
+            if (cc == 148) {
+                return;
+            }
+        }
+        if (dstSigned) {
+            NrtB4(c, 72, 15, 190, 192);
+        } else {
+            NrtB3(c, 15, 182, 192);
+        }
+    } else if (dstSz == 2) {
+        if (dstSigned) {
+            NrtB4(c, 72, 15, 191, 192);
+        } else {
+            NrtB3(c, 15, 183, 192);
+        }
+    } else if (dstSz == 4) {
+        if (dstSigned) {
+            NrtB3(c, 72, 99, 192);
+        } else {
+            NrtB2(c, 137, 192);
+        }
+    }
+}
+
+claim "P5.8 nat_x64_enc policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
