@@ -3172,6 +3172,384 @@ i32 AppRunVerifyDispatch(
     return 0;
 }
 
+// Frame-isolated LIR -> machine emitter for `watch --hot` (P5.7 / F12)
+bool AppHotEmitMach(
+    u8 targetId,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in BcastNodes nodes,
+    in BcastFns bFns,
+    in BcastRegions bRegions,
+    in BcastTypes bTypes,
+    in BcastConsts bConsts,
+    in BcastArgs bArgs,
+    in BcastCols bCols,
+    in BcastDynTables bDynTables,
+    in BcastDynImpls bDynImpls,
+    in BcastDynCalls bDynCalls,
+    Text text,
+    Diagnostics diags,
+    X64FnOffsets outFns,
+    Arena outCode,
+) {
+    using var lFns = LirFns.Init();
+    using var lBlocks = LirBlocks.Init();
+    using var lInsts = LirInsts.Init();
+    using var lOps = LirOps.Init();
+    using var lPhis = LirPhis.Init();
+    using var lPhiArgs = LirPhiArgs.Init();
+    using var lVRegs = LirVRegs.Init();
+    using var lCols = LirCols.Init();
+    using var lDynTables = LirDynTables.Init();
+    using var lDynImpls = LirDynImpls.Init();
+    using var lPreds = LirPreds.Init();
+    using var lSuccs = LirSuccs.Init();
+    using var lConsts = LirConsts.Init();
+    var lSum = LirLowerFromBcast(
+        decls,
+        params,
+        members,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lCols,
+        lDynTables,
+        lDynImpls,
+        lPreds,
+        lSuccs,
+        lConsts,
+    );
+
+    if (!lSum.Ok || lSum.ErrorCount > 0) {
+        return false;
+    }
+    using var mStrs = X64RdataStrs.Init();
+    using var mRelocs = X64Relocs.Init();
+    using var mLines = X64LineMap.Init();
+    using var mBlks = X64BlockOffs.Init();
+    using var mRdata = Arena.Scratch(1.MB);
+    if (targetId == RtTargetLinuxArm64 || targetId == RtTargetMacosArm64) {
+        Arm64Config aCfg = Arm64DefaultConfig(targetId, Arm64OutAsm, 0, 0, 0, 0, 0, 0, 0, 0);
+        Arm64Report aRep = Arm64EmitModule(
+            aCfg,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+            mStrs,
+            outFns,
+            mRelocs,
+            mLines,
+            mBlks,
+            mRdata,
+            outCode,
+        );
+
+        return aRep.Ok && aRep.VerifyErrors == 0;
+    }
+    X64Config xCfg = X64DefaultConfig(targetId, X64OutAsm, 0, 0, 0, 0, 0, 0, 0);
+    X64Report xRep = X64EmitModule(
+        xCfg,
+        lFns,
+        lBlocks,
+        lInsts,
+        lOps,
+        lPhis,
+        lPhiArgs,
+        lVRegs,
+        lConsts,
+        text,
+        mStrs,
+        outFns,
+        mRelocs,
+        mLines,
+        mBlks,
+        mRdata,
+        outCode,
+    );
+
+    return xRep.Ok && xRep.VerifyErrors == 0;
+}
+
+// Frame-isolated BCAST lowering for `watch --hot`
+bool AppHotLowerBcast(
+    u8 targetId,
+    in Decls decls,
+    in Params params,
+    in Members members,
+    in ArgLinks args,
+    in SwitchArms arms,
+    in Stmts stmts,
+    in Exprs exprs,
+    in Attrs attrs,
+    in TypeNodes typeNodes,
+    in Contracts contracts,
+    in DeffFnEffects fnEffects,
+    in DeffWaves waves,
+    in DeffReachable reachable,
+    u32 syntaxKind,
+    Text text,
+    Diagnostics diags,
+    X64FnOffsets outFns,
+    Arena outCode,
+) {
+    using var bOpts = C23hOpts.Init();
+    u32 hasMain = AppHasMainFn(decls, attrs, text, syntaxKind);
+    C23hInitOpts(bOpts, 0, 0, 0, 0, syntaxKind, hasMain);
+    using var reachCols = C23hReachCols.Init();
+    C23lComputeReachableCols(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        reachable,
+        bOpts,
+        reachCols,
+        text,
+    );
+
+    using var elide = C23hProvenElide.Init();
+    using var nodes = BcastNodes.Init();
+    using var bFns = BcastFns.Init();
+    using var bRegions = BcastRegions.Init();
+    using var bTypes = BcastTypes.Init();
+    using var bConsts = BcastConsts.Init();
+    using var bArgs = BcastArgs.Init();
+    using var bCols = BcastCols.Init();
+    using var bDynTables = BcastDynTables.Init();
+    using var bDynImpls = BcastDynImpls.Init();
+    using var bDynCalls = BcastDynCalls.Init();
+    var bSum = BcastLowerModule(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        reachable,
+        reachCols,
+        elide,
+        bOpts,
+        text,
+        diags,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+    );
+
+    if (!bSum.Ok || bSum.ErrorCount > 0) {
+        return false;
+    }
+    return AppHotEmitMach(
+        targetId,
+        decls,
+        params,
+        members,
+        nodes,
+        bFns,
+        bRegions,
+        bTypes,
+        bConsts,
+        bArgs,
+        bCols,
+        bDynTables,
+        bDynImpls,
+        bDynCalls,
+        text,
+        diags,
+        outFns,
+        outCode,
+    );
+}
+
+// Compiles one source snapshot for `watch --hot` and extracts its region layout SHA-256
+[Capability(Fs)]
+HotLayoutSnap AppCompileOneForHot(
+    str filePath,
+    u8 targetId,
+    Arena outLayout32,
+    X64FnOffsets outFns,
+    Arena outCode,
+    Text outText,
+) {
+    using var srcBuf = Arena.Scratch(2.MB);
+    if (!ReadSourceFile(filePath, srcBuf)) {
+        return HotLayoutSnap { Ok = false, RegionCount = 0, ColumnCount = 0 };
+    }
+    bool isBck = PathEndsWithBck(filePath);
+    using var tokens = Tokens.Init();
+    using var params = Params.Init();
+    using var members = Members.Init();
+    using var args = ArgLinks.Init();
+    using var arms = SwitchArms.Init();
+    using var decls = Decls.Init();
+    using var stmts = Stmts.Init();
+    using var exprs = Exprs.Init();
+    using var attrs = Attrs.Init();
+    using var typeNodes = TypeNodes.Init();
+    using var contracts = Contracts.Init();
+    using var diags = Diagnostics.Init();
+    u32 syn = 0;
+    u32 parseErrs = 0;
+    u32 pNoDyn = 0;
+    u32 pDet = 0;
+    TextId prof = 0;
+    if (isBck) {
+        syn = 1;
+        var lx = LexBckArena(srcBuf, outText, tokens, diags);
+        var ast = ParseBckTokensFull(
+            tokens,
+            lx.TokenCount,
+            outText,
+            params,
+            members,
+            args,
+            arms,
+            decls,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            diags,
+        );
+
+        parseErrs = AddU32(lx.UnknownCount, ast.ErrorCount);
+        pNoDyn = ast.PolicyNoDynGrowth;
+        pDet = ast.PolicyDeterministic;
+        prof = ast.ProfileName;
+    } else {
+        var lx = LexArena(srcBuf, outText, tokens, diags);
+        var ast = ParseTokensFull(
+            tokens,
+            lx.TokenCount,
+            outText,
+            params,
+            members,
+            args,
+            arms,
+            decls,
+            stmts,
+            exprs,
+            attrs,
+            typeNodes,
+            contracts,
+            diags,
+        );
+
+        parseErrs = AddU32(lx.UnknownCount, ast.ErrorCount);
+        pNoDyn = ast.PolicyNoDynGrowth;
+        pDet = ast.PolicyDeterministic;
+    }
+    if (parseErrs > 0) {
+        return HotLayoutSnap { Ok = false, RegionCount = 0, ColumnCount = 0 };
+    }
+    using var fnEffects = DeffFnEffects.Init();
+    using var fnHashes = DeffFnHashes.Init();
+    using var reachable = DeffReachable.Init();
+    using var waves = DeffWaves.Init();
+    using var holes = BchkHoles.Init();
+    var dir = AnalyzeModuleDirFull(
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        syn,
+        prof,
+        pNoDyn,
+        pDet,
+        fnEffects,
+        fnHashes,
+        reachable,
+        waves,
+        holes,
+        outText,
+        diags,
+    );
+
+    if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
+        return HotLayoutSnap { Ok = false, RegionCount = 0, ColumnCount = 0 };
+    }
+    HotLayoutSnap snap = HotComputeRegionLayoutDigest(decls, members, outText, outLayout32);
+    if (!snap.Ok) {
+        return snap;
+    }
+    if (!AppHotLowerBcast(
+        targetId,
+        decls,
+        params,
+        members,
+        args,
+        arms,
+        stmts,
+        exprs,
+        attrs,
+        typeNodes,
+        contracts,
+        fnEffects,
+        waves,
+        reachable,
+        syn,
+        outText,
+        diags,
+        outFns,
+        outCode,
+    )) {
+        return HotLayoutSnap {
+            Ok = false,
+            RegionCount = snap.RegionCount,
+            ColumnCount = snap.ColumnCount,
+        };
+    }
+    return snap;
+}
+
 // Frame-isolated Stage 1 LIR optimizer, linear-scan regalloc & roofline stage (P5.2 / P5.3)
 [Capability(Fs)]
 i32 AppRunOptRegPerfStage(
