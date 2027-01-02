@@ -50,12 +50,12 @@ pub void NatCallArgSet(NatCallArgs args, u32 idx, u32 stackOff, u8 tyKind, u32 t
 
 u8 SysVArgReg(u32 idx) {
     switch (idx) {
-        case 0: return 7;
-        case 1: return 6;
-        case 2: return 2;
-        case 3: return 1;
-        case 4: return 8;
-        default: return 9;
+        case 0: { return 7; }
+        case 1: { return 6; }
+        case 2: { return 2; }
+        case 3: { return 1; }
+        case 4: { return 8; }
+        default: { return 9; }
     }
 }
 
@@ -96,9 +96,8 @@ pub void NatEmitSysVCall(Arena c, NatRelocs rels, in NatCallArgs args, u32 argBa
     }
 }
 
-bool RetTy(u8 k, u32 sz, out NatValTy outTy) {
-    outTy = NatValTy { Kind = k, Idx = 0, ByteSize = sz };
-    return true;
+NatValTy MakeValTy(u8 k, u32 sz) {
+    return NatValTy { Kind = k, Idx = 0, ByteSize = sz };
 }
 
 // Lowers all 11 free builtins (string literals only to respect capability boundary)
@@ -119,11 +118,11 @@ pub bool NatEmitBuiltinCall(
     }
     if (StrEq(calleeName, "CliArgCount") && argCount == 0) {
         NatEncCallRt(c, rels, rt.ArgCountFn);
-        return RetTy(NatTyU32, 4, out outTy);
+        outTy = MakeValTy(NatTyU32, 4); return true;
     }
     if (StrEq(calleeName, "CliArgAt") && argCount == 1) {
         NatEmitSysVCall(c, rels, args, argBase, 1, NatRelocRt, rt.ArgAtFn);
-        return RetTy(NatTyStr, 8, out outTy);
+        outTy = MakeValTy(NatTyStr, 8); return true;
     }
     if (StrEq(calleeName, "PrintStr") && argCount == 1) {
         NatEmitSysVCall(c, rels, args, argBase, 1, NatRelocRt, rt.OutStr);
@@ -135,27 +134,27 @@ pub bool NatEmitBuiltinCall(
     }
     if (StrEq(calleeName, "StrLen") && argCount == 1) {
         NatEmitSysVCall(c, rels, args, argBase, 1, NatRelocRt, rt.StrLen);
-        return RetTy(NatTyU32, 4, out outTy);
+        outTy = MakeValTy(NatTyU32, 4); return true;
     }
     if (StrEq(calleeName, "StrByteAt") && argCount == 2) {
         NatEmitSysVCall(c, rels, args, argBase, 2, NatRelocRt, rt.StrByteAt);
-        return RetTy(NatTyU8, 1, out outTy);
+        outTy = MakeValTy(NatTyU8, 1); return true;
     }
     if (StrEq(calleeName, "StrEq") && argCount == 2) {
         NatEmitSysVCall(c, rels, args, argBase, 2, NatRelocRt, rt.StrEq);
-        return RetTy(NatTyBool, 1, out outTy);
+        outTy = MakeValTy(NatTyBool, 1); return true;
     }
     if (StrEq(calleeName, "FsReadFile") && argCount == 2) {
         NatEmitSysVCall(c, rels, args, argBase, 2, NatRelocRt, rt.FileRead);
-        return RetTy(NatTyBool, 1, out outTy);
+        outTy = MakeValTy(NatTyBool, 1); return true;
     }
     if (StrEq(calleeName, "FsWriteFile") && argCount == 2) {
         NatEmitSysVCall(c, rels, args, argBase, 2, NatRelocRt, rt.FileWrite);
-        return RetTy(NatTyBool, 1, out outTy);
+        outTy = MakeValTy(NatTyBool, 1); return true;
     }
     if (StrEq(calleeName, "FsWriteArena") && argCount == 2) {
         NatEmitSysVCall(c, rels, args, argBase, 2, NatRelocRt, rt.FileWriteArena);
-        return RetTy(NatTyBool, 1, out outTy);
+        outTy = MakeValTy(NatTyBool, 1); return true;
     }
     return false;
 }
@@ -204,13 +203,13 @@ pub bool NatEmitMethodCall(
         }
         NrtB4(c, 72, 193, 225, 32);
         EncOrRR(c, 0, 1);
-        return RetTy(NatTySliceRange, 8, out outTy);
+        outTy = MakeValTy(NatTySliceRange, 8); return true;
     }
     if (recvTyKind == NatTyArena) {
         if (StrEq(methodName, "Mark") && argCount == 0) {
             NatEncLoadRbp(c, 1, recvPtrOff, 8, false);
             NatEncLoadMemDisp(c, 0, 1, 8, 4, false);
-            return RetTy(NatTyU32, 4, out outTy);
+            outTy = MakeValTy(NatTyU32, 4); return true;
         }
         if (StrEq(methodName, "Reset") && argCount == 0) {
             NatEncLoadRbp(c, 1, recvPtrOff, 8, false);
@@ -241,11 +240,11 @@ pub bool NatEmitMethodCall(
         }
         if (StrEq(methodName, "AsStr") && argCount == 0) {
             EmitRecvCall(c, rels, args, argBase, 0, recvPtrOff, rt.ArenaAsStr);
-            return RetTy(NatTyStr, 8, out outTy);
+            outTy = MakeValTy(NatTyStr, 8); return true;
         }
         if (StrEq(methodName, "ByteAt") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.ArenaByteAt);
-            return RetTy(NatTyU8, 1, out outTy);
+            outTy = MakeValTy(NatTyU8, 1); return true;
         }
         if (StrEq(methodName, "SetByte") && argCount == 2) {
             EmitRecvCall(c, rels, args, argBase, 2, recvPtrOff, rt.ArenaSetByte);
@@ -253,45 +252,45 @@ pub bool NatEmitMethodCall(
         }
         if (StrEq(methodName, "PushU64") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.ArenaPushU64);
-            return RetTy(NatTyU32, 4, out outTy);
+            outTy = MakeValTy(NatTyU32, 4); return true;
         }
         if (StrEq(methodName, "GetU64") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.ArenaGetU64);
-            return RetTy(NatTyU64, 8, out outTy);
+            outTy = MakeValTy(NatTyU64, 8); return true;
         }
         return false;
     }
     if (recvTyKind == NatTyText) {
         if (StrEq(methodName, "Intern") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.TextIntern);
-            return RetTy(NatTyTextId, 4, out outTy);
+            outTy = MakeValTy(NatTyTextId, 4); return true;
         }
         if (StrEq(methodName, "InternSlice") && argCount == 3) {
             EmitRecvCall(c, rels, args, argBase, 3, recvPtrOff, rt.TextInternSlice);
-            return RetTy(NatTyTextId, 4, out outTy);
+            outTy = MakeValTy(NatTyTextId, 4); return true;
         }
         if (StrEq(methodName, "Get") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.TextGet);
-            return RetTy(NatTyStr, 8, out outTy);
+            outTy = MakeValTy(NatTyStr, 8); return true;
         }
         return false;
     }
     if (recvTyKind == NatTyRegion) {
         if (StrEq(methodName, "Spawn") && argCount == 0) {
             EmitRecvCall(c, rels, args, argBase, 0, recvPtrOff, rt.RegSpawn);
-            return RetTy(NatTyId, 4, out outTy);
+            outTy = MakeValTy(NatTyId, 4); return true;
         }
         if (StrEq(methodName, "Spawn") && argCount == 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.RegSpawnTag);
-            return RetTy(NatTyId, 4, out outTy);
+            outTy = MakeValTy(NatTyId, 4); return true;
         }
         if (StrEq(methodName, "TryGet") && argCount >= 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.RegTryGet);
-            return RetTy(NatTyBool, 1, out outTy);
+            outTy = MakeValTy(NatTyBool, 1); return true;
         }
         if (StrEq(methodName, "TryGetAt") && argCount >= 1) {
             EmitRecvCall(c, rels, args, argBase, 1, recvPtrOff, rt.RegTryGetAt);
-            return RetTy(NatTyBool, 1, out outTy);
+            outTy = MakeValTy(NatTyBool, 1); return true;
         }
     }
     return false;
