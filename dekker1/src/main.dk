@@ -35,6 +35,9 @@ using Dekker1.Lir;
 using Dekker1.LirIr;
 using Dekker1.LirVerify;
 using Dekker1.Manifest;
+using Dekker1.NatCache;
+using Dekker1.NatIr;
+using Dekker1.NatX64Mod;
 using Dekker1.ObjElf;
 using Dekker1.ObjMacho;
 using Dekker1.ObjPe;
@@ -1452,6 +1455,86 @@ u32 AppLoadAndVerifyDep(
 }
 
 // Unified multi-module package pipeline:
+[Capability(Fs)]
+i32 AppTryNatCacheHit(
+    str cacheDir, str outPath, in Arena manifestBuf, in MfstModules mods, Arena dirPrefix,
+    u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, in Text text, Arena srcBuf, Arena modHashesBuf, out bool outHit,
+) {
+    outHit = false;
+    modHashesBuf.Reset();
+    if (!AppAppendModHash(manifestBuf, modHashesBuf)) { return 0; }
+    using var mpBuf = Arena.Scratch(4.KB);
+    u32 mi = 0;
+    while (mi < mods.LiveCount) {
+        if (mods.TryGetAt(mi, out var m)) {
+            if (!AppJoinPath(dirPrefix.AsStr(), text.Get(m.Path), mpBuf)) { return 0; }
+            if (!ReadSourceFile(mpBuf.AsStr(), srcBuf)) { return 0; }
+            if (!AppAppendModHash(srcBuf, modHashesBuf)) { return 0; }
+        }
+        mi = AddU32(mi, 1);
+    }
+    using var keyHex = Arena.Scratch(256);
+    using var cPath = Arena.Scratch(4.KB);
+    NatCacheFormatKeyHex(modHashesBuf, targetId, outKind, optSize, dbgLines, keyHex);
+    if (!NatCacheBuildPath(cacheDir, keyHex.AsStr(), cPath)) { return 0; }
+    using var cBuf = Arena.Scratch(28.MB);
+    if (!ReadSourceFile(cPath.AsStr(), cBuf)) { return 0; }
+    using var outBin = Arena.Scratch(28.MB);
+    if (!NatCacheDecodeVerify(cBuf, keyHex.AsStr(), outBin)) { return 0; }
+    if (!WriteBinaryFile(outPath, outBin)) {
+        PrintStr("[ERROR] Failed to write cached native output file");
+        outHit = true;
+        return 1;
+    }
+    PrintStr("[PASS] dekker1 native x64 cache hit (DKNAT01 SHA-256 verified)!");
+    outHit = true;
+    return 0;
+}
+
+[Capability(Fs)]
+i32 AppRunNatX64Stage(
+    str labelPath, str outPath, str cacheDir, bool useCache, in Arena modHashes,
+    u8 targetId, u8 outKind, u8 optSize, u8 dbgLines, Text text,
+    in Decls decls, in Members members, in Params params, in Stmts stmts,
+    in SwitchArms arms, in Exprs exprs, in ArgLinks argLinks, in DeffReachable reachable,
+) {
+    using var srcConsts = C23hConsts.Init();
+    C23hEvalConsts(decls, stmts, exprs, text, srcConsts);
+    NatConfig cfg = NatConfig { TargetId = targetId, OutKind = outKind, OptSize = optSize, DebugLines = dbgLines };
+    using var natCode = Arena.Scratch(24.MB);
+    using var natOut = Arena.Scratch(28.MB);
+    NatReport rep = NatEmitModuleX64(cfg, text, decls, members, params, stmts, arms, exprs, argLinks, reachable, srcConsts, natCode, natOut);
+    if (!rep.Ok || rep.VerifyErrors > 0) {
+        PrintStr("[ERROR] Native full x86-64 build failed (fail-closed)");
+        PrintU64("VerifyErrors", rep.VerifyErrors);
+        return 1;
+    }
+    if (!WriteBinaryFile(outPath, natOut)) {
+        PrintStr("[ERROR] Failed to write native x86-64 output file");
+        return 1;
+    }
+    if (useCache && StrLen(cacheDir) > 0 && modHashes.UsedBytes > 0) {
+        using var kHex = Arena.Scratch(256);
+        using var cp = Arena.Scratch(4.KB);
+        NatCacheFormatKeyHex(modHashes, targetId, outKind, optSize, dbgLines, kHex);
+        if (NatCacheBuildPath(cacheDir, kHex.AsStr(), cp)) {
+            using var enc = Arena.Scratch(28.MB);
+            if (NatCacheEncode(kHex.AsStr(), natOut, enc)) { WriteBinaryFile(cp.AsStr(), enc); }
+        }
+    }
+    PrintStr("=== dekker1 v1.0 Native Full x86-64 Build ===");
+    PrintStr(labelPath);
+    PrintStr(outPath);
+    PrintU64("Functions", rep.FnCount);
+    PrintU64("Reachable fns", rep.ReachFns);
+    PrintU64("Code bytes", rep.CodeBytes);
+    PrintU64("Rdata bytes", rep.RdataBytes);
+    PrintU64("Suffix saved", rep.SuffixSaved);
+    PrintU64("Emitted binary bytes", rep.OutBytes);
+    PrintStr("[PASS] dekker1 emitted native x86-64 executable with zero C compiler!");
+    return 0;
+}
+
 // mode: 0 = check, 1 = build-pkg (C23), 2 = build --emit=dmeta (DKMETA01), 3 = prove, 4 = quiet check
 [Capability(Fs)]
 i32 AppProcessPackageEx(
@@ -1529,6 +1612,17 @@ i32 AppProcessPackageEx(
             PrintStr("[ERROR] Manifest directory path exceeds 4 KB buffer");
         }
         return 1;
+    }
+
+    if (deps.LiveCount == 0 && (mode == 10 || mode == 11) && (proveJson & 268_435_456) != 0 && StrLen(headerPath) > 0) {
+        u8 cTgt = ((proveJson >> 10) & 3).ClampTo<u8>();
+        u8 cKind = X64OutElf64;
+        if (mode == 11) { cTgt = 0; cKind = X64OutPe32Plus; } else if (cTgt == 0) { cTgt = 1; }
+        if (cTgt <= 1) {
+            bool cHit = false;
+            i32 cRc = AppTryNatCacheHit(headerPath, outPath, manifestBuf, mods, dirPrefix, cTgt, cKind, optSize.ClampTo<u8>(), ((proveJson >> 20) & 1).ClampTo<u8>(), text, srcBuf, modHashesBuf, out cHit);
+            if (cHit) { return cRc; }
+        }
     }
 
     using var params = Params.Init();
@@ -1830,6 +1924,15 @@ i32 AppProcessPackageEx(
     }
 
     if (mode >= 5 && mode <= 14) {
+        if ((mode == 10 || mode == 11) && (proveJson & 536_870_912) == 0) {
+            u8 nTgt = ((proveJson >> 10) & 3).ClampTo<u8>();
+            u8 nKind = X64OutElf64;
+            if (mode == 11) { nTgt = 0; nKind = X64OutPe32Plus; } else if (nTgt == 0) { nTgt = 1; }
+            if (nTgt <= 1) {
+                bool useC = (proveJson & 268_435_456) != 0 && deps.LiveCount == 0;
+                return AppRunNatX64Stage(manifestPath, outPath, headerPath, useC, modHashesBuf, nTgt, nKind, optSize.ClampTo<u8>(), ((proveJson >> 20) & 1).ClampTo<u8>(), text, decls, members, params, stmts, arms, exprs, args, reachable);
+            }
+        }
         u32 pkgBcastEmit = SubU32(mode, 4);
         u32 pkgSyntax = 0;
         if (pkgModSeen > 0 && mods.LiveCount > 0) {
@@ -4842,7 +4945,7 @@ i32 RunCliModeEx(
             return AppProcessPackageEx(
                 filePath,
                 outPath,
-                "",
+                headerPath,
                 10,
                 diagFormat,
                 libraryMode,
@@ -4858,7 +4961,7 @@ i32 RunCliModeEx(
             return AppProcessPackageEx(
                 filePath,
                 outPath,
-                "",
+                headerPath,
                 11,
                 diagFormat,
                 libraryMode,
@@ -5557,6 +5660,14 @@ i32 RunCliModeEx(
             dkEmitKind = 9;
         } else if (StrEq(cmd, "build-wat")) {
             dkEmitKind = 10;
+        }
+        if ((dkEmitKind == 6 || dkEmitKind == 7) && (proveJson & 134_217_728) != 0) {
+            u8 sTgt = ((proveJson >> 10) & 3).ClampTo<u8>();
+            u8 sKind = X64OutElf64;
+            if (dkEmitKind == 7) { sTgt = 0; sKind = X64OutPe32Plus; } else if (sTgt == 0) { sTgt = 1; }
+            if (sTgt <= 1) {
+                return AppRunNatX64Stage(filePath, outPath, "", false, srcBuf, sTgt, sKind, optSize.ClampTo<u8>(), ((proveJson >> 20) & 1).ClampTo<u8>(), text, decls, members, params, stmts, arms, exprs, args, reachable);
+            }
         }
         using var dkEmptyPkgIr = MfstPackage.Init();
         return AppRunBcastLirEmit(
@@ -8204,6 +8315,8 @@ i32 Main() {
         u32 bIsa = 0;
         u32 bDbgLines = 0;
         u32 bVerifyCg = 0;
+        u32 bNatFull = 0;
+        u32 bIncr = 0;
         str inPath = "";
         str outPath = "";
         str hdrPath = "";
@@ -8307,6 +8420,18 @@ i32 Main() {
                 bDbgLines = 1;
             } else if (StrEq(ba, "--verify-codegen")) {
                 bVerifyCg = 1;
+            } else if (StrEq(ba, "--native-full")) {
+                bNatFull = 1;
+            } else if (StrEq(ba, "--incremental")) {
+                bIncr = 1;
+            } else if (StrEq(ba, "--cache-dir")) {
+                if (AddU32(bi, 1) < argc) {
+                    hdrPath = CliArgAt(AddU32(bi, 1));
+                    bi = AddU32(bi, 2);
+                    continue;
+                }
+            } else if (NatCacheExtractDirArg(ba, hdrEqBuf)) {
+                hdrPath = hdrEqBuf.AsStr();
             } else if (StrEq(ba, "--prove-elide") || StrEq(ba, "--release")) {
                 proveElide = 1;
             } else if (StrEq(ba, "--header")) {
@@ -8377,7 +8502,7 @@ i32 Main() {
         } else if (emitTarget == 10) {
             buildCmd = "build-wat";
         }
-        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20) | (bIsWasm << 24) | (bMte << 25) | (bWasmSimd << 26) | (bVerifyCg << 29);
+        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20) | (bIsWasm << 24) | (bMte << 25) | (bWasmSimd << 26) | (bNatFull << 27) | (bIncr << 28) | (bVerifyCg << 29);
         return RunCliModeEx(
             buildCmd,
             inPath,
