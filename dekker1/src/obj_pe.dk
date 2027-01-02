@@ -1,0 +1,254 @@
+//! Stage 1 Direct In-Memory PE32+ (Windows x64) Executable Builder (P5.5 / C3 / S4).
+//!
+//! Emits standalone zero-msvcrt, zero-ucrt, zero-unwind Windows x64 PE32+ executables
+//! directly in memory with minimal KERNEL32.dll IAT, S4 zero-timestamp hermetic headers,
+//! and optional CodeView RSDS + C13 line-table debug directory.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.ObjPe;
+
+using Dekker1.EmitX64;
+using Dekker1.EmitX64Ir;
+using Dekker1.Token;
+
+const u64 PeImageBase = 5_368_709_120;
+
+const u32 PeRdataRva = 4_096;
+
+bool PePutStrZ(Arena dst, str s) {
+    u32 n = StrLen(s);
+    u32 i = 0;
+    while (i < n) {
+        if (!X64PutU8(dst, StrByteAt(s, i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return X64PutU8(dst, 0);
+}
+
+bool PePutName8(Arena dst, str s) {
+    u32 n = StrLen(s);
+    u32 i = 0;
+    while (i < 8) {
+        u8 b = 0;
+        if (i < n) {
+            b = StrByteAt(s, i);
+        }
+        if (!X64PutU8(dst, b)) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool PeCopyArena(Arena dst, in Arena src) {
+    u32 i = 0;
+    while (i < src.UsedBytes) {
+        if (!X64PutU8(dst, src.ByteAt(i))) {
+            return false;
+        }
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+// Writes minimal KERNEL32.dll IAT/IDT/ILT/HintNames into bytes 0..255 of `.rdata` (RVA 0x1000)
+bool PeWriteKernel32IatPrefix(Arena rdata) {
+    if (rdata.UsedBytes < X64Win64RdataPrefix) {
+        return false;
+    }
+    using var pfx = Arena.Scratch(1.KB);
+
+    // RVA 0x1000: IAT (32B: ExitProcess, GetStdHandle, WriteFile, null)
+    bool good = X64PutU64(pfx, 4_216) && X64PutU64(pfx, 4_232) && X64PutU64(pfx, 4_248) && X64PutU64(pfx, 0);
+
+    // RVA 0x1020: IDT (40B: 1 KERNEL32.dll entry + null terminator)
+    good = good && X64PutU32(pfx, 4_168) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 4_200) && X64PutU32(pfx, 4_096);
+    good = good && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0) && X64PutU32(pfx, 0);
+
+    // RVA 0x1048: ILT (32B)
+    good = good && X64PutU64(pfx, 4_216) && X64PutU64(pfx, 4_232) && X64PutU64(pfx, 4_248) && X64PutU64(pfx, 0);
+
+    // RVA 0x1068: "KERNEL32.dll\0" padded to 8B (0x1078)
+    good = good && PePutStrZ(pfx, "KERNEL32.dll") && X64PadArena(pfx, 8, 0);
+
+    // RVA 0x1078: ExitProcess, 0x1088: GetStdHandle, 0x1098: WriteFile
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "ExitProcess") && X64PadArena(pfx, 8, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "GetStdHandle") && X64PadArena(pfx, 8, 0);
+    good = good && X64PutU16(pfx, 0) && PePutStrZ(pfx, "WriteFile") && X64PadArena(pfx, 8, 0);
+    if (!good || pfx.UsedBytes > X64Win64RdataPrefix) {
+        return false;
+    }
+    u32 i = 0;
+    while (i < pfx.UsedBytes) {
+        rdata.SetByte(i, pfx.ByteAt(i));
+        i = AddU32(i, 1);
+    }
+    return true;
+}
+
+bool PeEmitSectionHdr(
+    Arena dst,
+    str name,
+    u32 vSize,
+    u32 vAddr,
+    u32 rawSize,
+    u32 rawPtr,
+    u32 chars,
+) {
+    return PePutName8(dst, name) && X64PutU32(dst, vSize) && X64PutU32(dst, vAddr) && X64PutU32(dst, rawSize) && X64PutU32(dst, rawPtr) && X64PutU32(dst, 0) && X64PutU32(dst, 0) && X64PutU16(dst, 0) && X64PutU16(dst, 0) && X64PutU32(dst, chars);
+}
+
+pub bool ObjPeBuildExecutable(
+    X64Config cfg,
+    in X64Relocs relocs,
+    in X64RdataStrs strs,
+    in X64LineMap lines,
+    Arena rdata,
+    Arena code,
+    Arena outBin,
+) {
+    outBin.Reset();
+    if (!PeWriteKernel32IatPrefix(rdata)) {
+        return false;
+    }
+    u32 dbgDirRva = 0;
+    u32 dbgDirSize = 0;
+    if (cfg.EmitDebugLines != 0) {
+        X64PadArena(rdata, 16, 0);
+        u32 cvOff = rdata.UsedBytes;
+        u32 cvRva = AddU32(PeRdataRva, cvOff);
+        u32 cvRawPtr = AddU32(512, cvOff);
+
+        // CodeView RSDS record ("RSDS" + deterministic 16B GUID + age=1 + "module.pdb\0" + C13 line count)
+        bool cvOk = X64PutU8(rdata, 82) && X64PutU8(rdata, 83) && X64PutU8(rdata, 68) && X64PutU8(rdata, 83);
+        cvOk = cvOk && X64PutU32(rdata, code.UsedBytes) && X64PutU32(rdata, lines.LiveCount) && X64PutU32(rdata, 1_145_785_157) && X64PutU32(rdata, 55);
+        cvOk = cvOk && X64PutU32(rdata, 1) && PePutStrZ(rdata, "module.pdb") && X64PutU32(rdata, lines.LiveCount);
+        if (!cvOk) {
+            return false;
+        }
+        u32 cvSize = SubU32(rdata.UsedBytes, cvOff);
+        X64PadArena(rdata, 4, 0);
+        u32 dirOff = rdata.UsedBytes;
+        dbgDirRva = AddU32(PeRdataRva, dirOff);
+        dbgDirSize = 28;
+
+        // IMAGE_DEBUG_DIRECTORY (28B, TimeDateStamp=0, Type=2 IMAGE_DEBUG_TYPE_CODEVIEW)
+        bool dirOk = X64PutU32(rdata, 0) && X64PutU32(rdata, 0) && X64PutU16(rdata, 0) && X64PutU16(rdata, 0);
+        dirOk = dirOk && X64PutU32(rdata, 2) && X64PutU32(rdata, cvSize) && X64PutU32(rdata, cvRva) && X64PutU32(rdata, cvRawPtr);
+        if (!dirOk) {
+            return false;
+        }
+    }
+    u32 rdataVSize = rdata.UsedBytes;
+    u32 rdataRawSize = X64AlignUpU32(rdataVSize, 512);
+    u32 textRva = X64AlignUpU32(AddU32(PeRdataRva, rdataVSize), 4_096);
+    u32 textVSize = code.UsedBytes;
+    if (textVSize == 0) {
+        return false;
+    }
+    u32 textRawSize = X64AlignUpU32(textVSize, 512);
+    u32 textRawPtr = AddU32(512, rdataRawSize);
+    u32 sizeOfImage = X64AlignUpU32(AddU32(textRva, textVSize), 4_096);
+    if (!X64PatchDataAndIatRelocs(relocs, strs, PeRdataRva, textRva, PeRdataRva, code)) {
+        return false;
+    }
+
+    // 128-byte DOS header ("MZ", e_lfanew = 128 at offset 60)
+    bool good = X64PutU8(outBin, 77) && X64PutU8(outBin, 90);
+    u32 z = 2;
+    while (z < 60) {
+        good = good && X64PutU8(outBin, 0);
+        z = AddU32(z, 1);
+    }
+    good = good && X64PutU32(outBin, 128);
+    z = 64;
+    while (z < 128) {
+        good = good && X64PutU8(outBin, 0);
+        z = AddU32(z, 1);
+    }
+
+    // PE\0\0 + 20-byte COFF header (Machine=0x8664, Sections=2, TimeDateStamp=0 [S4])
+    good = good && X64PutU8(outBin, 80) && X64PutU8(outBin, 69) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0);
+    good = good && X64PutU16(outBin, 34_404) && X64PutU16(outBin, 2) && X64PutU32(outBin, 0);
+    good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 0) && X64PutU16(outBin, 240) && X64PutU16(outBin, 34);
+
+    // 240-byte PE32+ Optional Header (Magic=0x020B, Subsystem=3 Console, NX_COMPAT)
+    good = good && X64PutU16(outBin, 523) && X64PutU8(outBin, 1) && X64PutU8(outBin, 0);
+    good = good && X64PutU32(outBin, textRawSize) && X64PutU32(outBin, rdataRawSize) && X64PutU32(outBin, 0);
+    good = good && X64PutU32(outBin, textRva) && X64PutU32(outBin, textRva);
+    good = good && X64PutU64(outBin, PeImageBase) && X64PutU32(outBin, 4_096) && X64PutU32(outBin, 512);
+    good = good && X64PutU16(outBin, 6) && X64PutU16(outBin, 0) && X64PutU16(outBin, 0) && X64PutU16(outBin, 0);
+    good = good && X64PutU16(outBin, 6) && X64PutU16(outBin, 0) && X64PutU32(outBin, 0);
+    good = good && X64PutU32(outBin, sizeOfImage) && X64PutU32(outBin, 512) && X64PutU32(outBin, 0);
+    good = good && X64PutU16(outBin, 3) && X64PutU16(outBin, 256);
+    good = good && X64PutU64(outBin, 1_048_576) && X64PutU64(outBin, 4_096);
+    good = good && X64PutU64(outBin, 1_048_576) && X64PutU64(outBin, 4_096);
+    good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 16);
+
+    // 16 Data Directories (1=Import IDT, 6=Debug, 12=IAT; zero Exception/Unwind dir [B2])
+    u32 di = 0;
+    while (di < 16) {
+        if (di == 1) {
+            good = good && X64PutU32(outBin, 4_128) && X64PutU32(outBin, 40);
+        } else if (di == 6) {
+            good = good && X64PutU32(outBin, dbgDirRva) && X64PutU32(outBin, dbgDirSize);
+        } else if (di == 12) {
+            good = good && X64PutU32(outBin, 4_096) && X64PutU32(outBin, 32);
+        } else {
+            good = good && X64PutU32(outBin, 0) && X64PutU32(outBin, 0);
+        }
+        di = AddU32(di, 1);
+    }
+
+    // Section headers: `.rdata` + `.text`, padded to 0x200
+    good = good && PeEmitSectionHdr(outBin, ".rdata", rdataVSize, PeRdataRva, rdataRawSize, 512, 1_073_741_888);
+    good = good && PeEmitSectionHdr(outBin, ".text", textVSize, textRva, textRawSize, textRawPtr, 1_610_612_768);
+    good = good && X64PadArena(outBin, 512, 0);
+    good = good && PeCopyArena(outBin, rdata) && X64PadArena(outBin, 512, 0);
+    good = good && PeCopyArena(outBin, code) && X64PadArena(outBin, 512, 0);
+    return good && ObjPeVerify(outBin);
+}
+
+pub bool ObjPeVerify(in Arena bin) {
+    if (bin.UsedBytes < 1_024 || (bin.UsedBytes % 512) != 0) {
+        return false;
+    }
+    if (bin.ByteAt(0) != 77 || bin.ByteAt(1) != 90) {
+        return false;
+    }
+    if (
+        bin.ByteAt(128) != 80
+        || bin.ByteAt(129) != 69
+        || bin.ByteAt(130) != 0
+        || bin.ByteAt(131) != 0
+    ) {
+        return false;
+    }
+
+    // Machine == 0x8664 (0x64, 0x86), TimeDateStamp (136..139) == 0, Magic == 0x020B (0x0B, 0x02)
+    if (bin.ByteAt(132) != 100 || bin.ByteAt(133) != 134) {
+        return false;
+    }
+    if (
+        bin.ByteAt(136) != 0
+        || bin.ByteAt(137) != 0
+        || bin.ByteAt(138) != 0
+        || bin.ByteAt(139) != 0
+    ) {
+        return false;
+    }
+    return bin.ByteAt(152) == 11 && bin.ByteAt(153) == 2;
+}
+
+claim "P5.5 direct PE32+ builder policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
