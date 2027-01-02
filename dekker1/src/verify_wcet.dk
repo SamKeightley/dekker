@@ -283,6 +283,297 @@ void WcetPutU64(Arena dst, u64 val) {
     }
 }
 
+pub WcetReport WcetVerifyModule(
+    u8 targetId,
+    in Decls decls,
+    in Attrs attrs,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirVRegs vregs,
+    in LirConsts consts,
+    in Text text,
+) {
+    using var rows = WcetFnRows.Init();
+    u32 fnLim = fns.LiveCount;
+    if (fnLim > 8_192) {
+        fnLim = 8_192;
+    }
+    u32 totalFns = 0;
+    u32 annotFns = 0;
+    u64 totalMisses = 0;
+    u32 fi = 0;
+    while (fi < fnLim) {
+        u8 reach = 0;
+        u32 dSlot = u32.MaxValue;
+        u32 bFirst = 0;
+        u32 bCount = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            reach = fn.Reachable;
+            dSlot = fn.DeclSlot;
+            bFirst = fn.BlockFirst;
+            bCount = fn.BlockCount;
+        }
+        WcetAttrSpec spec = WcetAttrSpec { Present = 0, Valid = 1, Budget = 0, LoopBound = 0 };
+        if (dSlot < decls.LiveCount) {
+            spec = WcetParseFnAttr(attrs, text, dSlot);
+        }
+        u64 fnSelf = 0;
+        u64 fnMiss = 0;
+        u8 unbLoop = 0;
+        u8 dynCall = 0;
+        u8 selfRec = 0;
+        if (reach != 0) {
+            totalFns = AddU32(totalFns, 1);
+            if (spec.Present != 0) {
+                annotFns = AddU32(annotFns, 1);
+            }
+            bool anyLoop = false;
+            u32 bi0 = 0;
+            while (bi0 < bCount) {
+                if (blocks.TryGetAt(AddU32(bFirst, bi0), out var bCheck)) {
+                    if (bCheck.LoopDepth > 0) {
+                        anyLoop = true;
+                        break;
+                    }
+                }
+                bi0 = AddU32(bi0, 1);
+            }
+            u64 loopTrips = 1;
+            if (anyLoop) {
+                u64 inferred = WcetInferLoopTrip(
+                    spec.LoopBound,
+                    bFirst,
+                    bCount,
+                    blocks,
+                    insts,
+                    vregs,
+                    consts,
+                );
+
+                if (inferred > 0) {
+                    loopTrips = inferred;
+                } else {
+                    unbLoop = 1;
+                    loopTrips = 16;
+                }
+            }
+            u32 bi = 0;
+            while (bi < bCount) {
+                if (blocks.TryGetAt(AddU32(bFirst, bi), out var blk)) {
+                    u64 bCyc = 0;
+                    u32 ii = 0;
+                    while (ii < blk.InstCount) {
+                        if (insts.TryGetAt(AddU32(blk.InstFirst, ii), out var ins)) {
+                            bCyc = WcetSatAdd(bCyc, WcetOpCycles(targetId, ins.Op));
+                            if (
+                                ins.Op == LirOpLoad
+                                || ins.Op == LirOpStore
+                                || ins.Op == LirOpLoadCol
+                                || ins.Op == LirOpStoreCol
+                            ) {
+                                fnMiss = WcetSatAdd(fnMiss, 1);
+                            }
+                            if (ins.Op == LirOpCall && ins.SrcA == fi) {
+                                selfRec = 1;
+                            }
+                            if (ins.Op == LirOpCallReg) {
+                                dynCall = 1;
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                    if (blk.LoopDepth > 0) {
+                        bCyc = WcetSatMul(bCyc, loopTrips);
+                    }
+                    fnSelf = WcetSatAdd(fnSelf, bCyc);
+                }
+                bi = AddU32(bi, 1);
+            }
+            totalMisses = WcetSatAdd(totalMisses, fnMiss);
+        }
+        var rid = rows.Spawn();
+        if (rows.TryGet(rid, out var r)) {
+            r.SelfCycles = fnSelf;
+            r.TotalCycles = fnSelf;
+            r.CacheMisses = fnMiss;
+            r.HasUnboundedLoop = unbLoop;
+            r.HasDynCall = dynCall;
+            r.HasCycle = selfRec;
+            r.Annotated = spec.Present;
+            r.AttrValid = spec.Valid;
+            r.Budget = spec.Budget;
+            r.LoopBound = spec.LoopBound;
+        }
+        fi = AddU32(fi, 1);
+    }
+
+    // Bounded call-graph fixed-point propagation & cycle detection (up to 32 hops)
+    u32 iter = 0;
+    while (iter < 32) {
+        bool changed = false;
+        fi = 0;
+        while (fi < fnLim) {
+            u8 reach2 = 0;
+            u32 bf2 = 0;
+            u32 bc2 = 0;
+            if (fns.TryGetAt(fi, out var fn2)) {
+                reach2 = fn2.Reachable;
+                bf2 = fn2.BlockFirst;
+                bc2 = fn2.BlockCount;
+            }
+            if (reach2 != 0) {
+                u64 baseSelf = 0;
+                u64 prevTot = 0;
+                u8 prevCyc = 0;
+                u8 prevUnb = 0;
+                u8 prevDyn = 0;
+                if (rows.TryGetAt(fi, out var rf)) {
+                    baseSelf = rf.SelfCycles;
+                    prevTot = rf.TotalCycles;
+                    prevCyc = rf.HasCycle;
+                    prevUnb = rf.HasUnboundedLoop;
+                    prevDyn = rf.HasDynCall;
+                }
+                u64 acc = baseSelf;
+                u8 cyc = prevCyc;
+                u8 unb = prevUnb;
+                u8 hasDyn = prevDyn;
+                u32 bi2 = 0;
+                while (bi2 < bc2) {
+                    if (blocks.TryGetAt(AddU32(bf2, bi2), out var blk2)) {
+                        u32 ii2 = 0;
+                        while (ii2 < blk2.InstCount) {
+                            if (insts.TryGetAt(AddU32(blk2.InstFirst, ii2), out var ins2)) {
+                                if (ins2.Op == LirOpCall && ins2.SrcA < fnLim) {
+                                    if (rows.TryGetAt(ins2.SrcA, out var cr)) {
+                                        acc = WcetSatAdd(acc, cr.TotalCycles);
+                                        if (cr.HasCycle != 0) {
+                                            cyc = 1;
+                                        }
+                                        if (cr.HasUnboundedLoop != 0) {
+                                            unb = 1;
+                                        }
+                                        if (cr.HasDynCall != 0) {
+                                            hasDyn = 1;
+                                        }
+                                    }
+                                }
+                            }
+                            ii2 = AddU32(ii2, 1);
+                        }
+                    }
+                    bi2 = AddU32(bi2, 1);
+                }
+                if (iter == 31 && acc > prevTot) {
+                    cyc = 1;
+                }
+                if (acc != prevTot || cyc != prevCyc || unb != prevUnb || hasDyn != prevDyn) {
+                    changed = true;
+                    if (rows.TryGetAt(fi, out var rw)) {
+                        rw.TotalCycles = acc;
+                        rw.HasCycle = cyc;
+                        rw.HasUnboundedLoop = unb;
+                        rw.HasDynCall = hasDyn;
+                    }
+                }
+            }
+            fi = AddU32(fi, 1);
+        }
+        if (!changed) {
+            break;
+        }
+        iter = AddU32(iter, 1);
+    }
+
+    u32 provenFns = 0;
+    u32 failedFns = 0;
+    u64 maxObs = 0;
+    u32 firstErr = WcetErrOk;
+    u32 firstFn = u32.MaxValue;
+    u64 firstCyc = 0;
+    u64 firstBud = 0;
+    fi = 0;
+    while (fi < fnLim) {
+        if (rows.TryGetAt(fi, out var fr)) {
+            if (fr.TotalCycles > maxObs) {
+                maxObs = fr.TotalCycles;
+            }
+            if (fr.Annotated != 0) {
+                u32 errCode = WcetErrOk;
+                if (fr.AttrValid == 0) {
+                    errCode = WcetErrMalformedAttr;
+                } else if (fr.HasCycle != 0) {
+                    errCode = WcetErrRecursion;
+                } else if (fr.HasUnboundedLoop != 0) {
+                    errCode = WcetErrUnboundedLoop;
+                } else if (fr.HasDynCall != 0) {
+                    errCode = WcetErrDynamicCall;
+                } else if (fr.TotalCycles > fr.Budget) {
+                    errCode = WcetErrBudgetExceeded;
+                }
+                if (errCode == WcetErrOk) {
+                    provenFns = AddU32(provenFns, 1);
+                } else {
+                    failedFns = AddU32(failedFns, 1);
+                    if (firstErr == WcetErrOk) {
+                        firstErr = errCode;
+                        firstFn = fi;
+                        firstCyc = fr.TotalCycles;
+                        firstBud = fr.Budget;
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    return WcetReport {
+        Ok = failedFns == 0,
+        TargetId = targetId,
+        TotalFns = totalFns,
+        AnnotatedFns = annotFns,
+        ProvenFns = provenFns,
+        FailedFns = failedFns,
+        MaxCyclesObserved = maxObs,
+        TotalCacheMisses = totalMisses,
+        FirstErrKind = firstErr,
+        FirstErrFn = firstFn,
+        FirstErrCycles = firstCyc,
+        FirstErrBudget = firstBud,
+    };
+}
+
+pub bool WcetFormatReportJson(WcetReport rep, Arena dst) {
+    WcetPutStr(dst, "{\"ok\":");
+    if (rep.Ok) {
+        WcetPutStr(dst, "true");
+    } else {
+        WcetPutStr(dst, "false");
+    }
+    WcetPutStr(dst, ",\"target\":\"");
+    WcetPutStr(dst, RtTargetName(rep.TargetId));
+    WcetPutStr(dst, "\",\"total_fns\":");
+    WcetPutU64(dst, rep.TotalFns.ProvenTo<u64>());
+    WcetPutStr(dst, ",\"annotated_fns\":");
+    WcetPutU64(dst, rep.AnnotatedFns.ProvenTo<u64>());
+    WcetPutStr(dst, ",\"proven_fns\":");
+    WcetPutU64(dst, rep.ProvenFns.ProvenTo<u64>());
+    WcetPutStr(dst, ",\"failed_fns\":");
+    WcetPutU64(dst, rep.FailedFns.ProvenTo<u64>());
+    WcetPutStr(dst, ",\"max_cycles_observed\":");
+    WcetPutU64(dst, rep.MaxCyclesObserved);
+    WcetPutStr(dst, ",\"total_cache_misses\":");
+    WcetPutU64(dst, rep.TotalCacheMisses);
+    WcetPutStr(dst, ",\"first_err_kind\":");
+    WcetPutU64(dst, rep.FirstErrKind.ProvenTo<u64>());
+    WcetPutStr(dst, ",\"first_err_cycles\":");
+    WcetPutU64(dst, rep.FirstErrCycles);
+    WcetPutStr(dst, ",\"first_err_budget\":");
+    WcetPutU64(dst, rep.FirstErrBudget);
+    WcetPutStr(dst, "}");
+    return dst.UsedBytes < dst.CapacityBytes;
+}
+
 claim "P5.7 static WCET verifier policy" {
     verify policy(Deterministic, NoDynamicGrowth);
 }
