@@ -1,0 +1,338 @@
+//! Stage 1 Native Tier-1 Linux x86-64 File I/O & Arena Runtime Emitter (P5.8).
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.NatRtDataX64;
+
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.NatIr;
+using Dekker1.NatRtX64;
+using Dekker1.Token;
+
+pub NatRtOffs NatRtEmitLinuxData(Arena c, NatRelocs rels, NatRtOffs oIn, u32 wrAllOff) {
+    NatRtOffs o = oIn;
+
+    // rt_file_read(rdi=path, rsi=arena_ptr) -> bool
+    o.FileRead = c.UsedBytes;
+    EncPush(c, 3);
+    NrtB2(c, 65, 84);
+    NrtB2(c, 65, 85);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 6, 7);
+    NrtB3(c, 72, 199, 199);
+    X64PutU32(c, 4_294_967_196);
+    EncXorRR(c, 2, 2);
+    NrtB3(c, 69, 49, 210);
+    NrtSys(c, 257);
+    NrtB3(c, 72, 133, 192);
+    u32 jFrErr = NrtJ8(c, 120);
+    EncMovRR(c, 3, 0);
+    NrtB4(c, 69, 139, 108, 36);
+    X64PutU8(c, 12);
+    NrtB4(c, 65, 199, 68, 36);
+    X64PutU8(c, 8);
+    X64PutU32(c, 0);
+    NrtB4(c, 65, 199, 68, 36);
+    X64PutU8(c, 16);
+    X64PutU32(c, 0);
+    u32 frLp = c.UsedBytes;
+    NrtB4(c, 65, 139, 84, 36);
+    X64PutU8(c, 8);
+    NrtB3(c, 68, 57, 234);
+    u32 jFrFull = NrtJ8(c, 115);
+    EncMovRR(c, 7, 3);
+    NrtB3(c, 73, 139, 52);
+    X64PutU8(c, 36);
+    EncAddRR(c, 6, 2);
+    EncMovRR(c, 0, 13);
+    EncSubRR(c, 0, 2);
+    EncMovRR(c, 2, 0);
+    NrtB3(c, 72, 255, 202);
+    NrtB3(c, 72, 133, 210);
+    u32 jFrCap = NrtJ8(c, 126);
+    NrtSys(c, 0);
+    NrtB3(c, 72, 133, 192);
+    u32 jFrEof = NrtJ8(c, 126);
+    NrtB4(c, 65, 1, 68, 36);
+    X64PutU8(c, 8);
+    NrtLoopJ8(c, 235, frLp);
+    u32 frDone = c.UsedBytes;
+    NrtPatchJ8(c, jFrFull, frDone);
+    NrtPatchJ8(c, jFrCap, frDone);
+    NrtPatchJ8(c, jFrEof, frDone);
+    NrtB3(c, 73, 139, 52);
+    X64PutU8(c, 36);
+    NrtB4(c, 65, 139, 84, 36);
+    X64PutU8(c, 8);
+    NrtB4(c, 198, 4, 22, 0);
+    EncMovRR(c, 7, 3);
+    NrtSys(c, 3);
+    EncMovImm32(c, 0, 1);
+    u32 jFrEnd = NrtJ8(c, 235);
+    NrtPatchJ8(c, jFrErr, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jFrEnd, c.UsedBytes);
+    NrtB2(c, 65, 93);
+    NrtB2(c, 65, 92);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_file_write_arena(rdi=path, rsi=arena_ptr) -> bool
+    o.FileWriteArena = c.UsedBytes;
+    EncPush(c, 3);
+    NrtB2(c, 65, 84);
+    NrtB2(c, 65, 85);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 6, 7);
+    NrtB3(c, 72, 199, 199);
+    X64PutU32(c, 4_294_967_196);
+    EncMovImm32(c, 2, 577);
+    EncMovImm32(c, 10, 420);
+    NrtSys(c, 257);
+    NrtB3(c, 72, 133, 192);
+    u32 jFwErr = NrtJ8(c, 120);
+    EncMovRR(c, 3, 0);
+    EncMovRR(c, 7, 3);
+    NrtB3(c, 73, 139, 52);
+    X64PutU8(c, 36);
+    NrtB4(c, 65, 139, 84, 36);
+    X64PutU8(c, 8);
+    NrtCallRt(c, rels, wrAllOff);
+    EncMovRR(c, 13, 0);
+    EncMovRR(c, 7, 3);
+    NrtSys(c, 3);
+    EncMovRR(c, 0, 13);
+    u32 jFwEnd = NrtJ8(c, 235);
+    NrtPatchJ8(c, jFwErr, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jFwEnd, c.UsedBytes);
+    NrtB2(c, 65, 93);
+    NrtB2(c, 65, 92);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_file_write(rdi=path, rsi=cstr) -> bool
+    o.FileWrite = c.UsedBytes;
+    EncPush(c, 3);
+    NrtB2(c, 65, 84);
+    NrtB2(c, 65, 85);
+    EncMovRR(c, 12, 6);
+    EncMovRR(c, 6, 7);
+    NrtB3(c, 72, 199, 199);
+    X64PutU32(c, 4_294_967_196);
+    EncMovImm32(c, 2, 577);
+    EncMovImm32(c, 10, 420);
+    NrtSys(c, 257);
+    NrtB3(c, 72, 133, 192);
+    u32 jFwsErr = NrtJ8(c, 120);
+    EncMovRR(c, 3, 0);
+    EncMovRR(c, 7, 12);
+    NrtCallRt(c, rels, o.StrLen);
+    EncMovRR(c, 2, 0);
+    EncMovRR(c, 6, 12);
+    EncMovRR(c, 7, 3);
+    NrtCallRt(c, rels, wrAllOff);
+    EncMovRR(c, 13, 0);
+    EncMovRR(c, 7, 3);
+    NrtSys(c, 3);
+    EncMovRR(c, 0, 13);
+    u32 jFwsEnd = NrtJ8(c, 235);
+    NrtPatchJ8(c, jFwsErr, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    NrtPatchJ8(c, jFwsEnd, c.UsedBytes);
+    NrtB2(c, 65, 93);
+    NrtB2(c, 65, 92);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_arena_init(rdi=a_ptr, esi=cap)
+    o.ArenaInit = c.UsedBytes;
+    EncPush(c, 3);
+    NrtB2(c, 65, 84);
+    EncSubRspImm32(c, 8);
+    EncMovRR(c, 3, 7);
+    NrtB2(c, 137, 240);
+    NrtB2(c, 133, 192);
+    u32 jAiNz = NrtJ8(c, 117);
+    EncMovImm32(c, 0, 4_096);
+    NrtPatchJ8(c, jAiNz, c.UsedBytes);
+    X64PutU8(c, 5);
+    X64PutU32(c, 4_095);
+    X64PutU8(c, 37);
+    X64PutU32(c, 4_294_963_200);
+    EncMovRR(c, 12, 0);
+    EncMovRR(c, 7, 0);
+    NrtCallRt(c, rels, o.VmAlloc);
+    NrtB3(c, 72, 137, 3);
+    NrtB3(c, 199, 67, 8);
+    X64PutU32(c, 0);
+    NrtB4(c, 68, 137, 99, 12);
+    NrtB3(c, 199, 67, 16);
+    X64PutU32(c, 0);
+    EncAddRspImm32(c, 8);
+    NrtB2(c, 65, 92);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_arena_free(rdi=a_ptr)
+    o.ArenaFree = c.UsedBytes;
+    NrtB3(c, 139, 119, 12);
+    NrtB3(c, 72, 139, 63);
+    NrtB3(c, 72, 133, 255);
+    u32 jAfNull = NrtJ8(c, 116);
+    NrtCallRt(c, rels, o.VmFree);
+    NrtPatchJ8(c, jAfNull, c.UsedBytes);
+    EncRet(c);
+
+    // rt_arena_append_byte(rdi=a_ptr, sil=b)
+    o.ArenaAppendByte = c.UsedBytes;
+    NrtB3(c, 139, 71, 8);
+    NrtB3(c, 59, 71, 12);
+    u32 jAbTr = NrtJ8(c, 115);
+    NrtB3(c, 72, 139, 15);
+    NrtB4(c, 64, 136, 52, 1);
+    NrtB2(c, 255, 192);
+    NrtB3(c, 137, 71, 8);
+    EncRet(c);
+    NrtPatchJ8(c, jAbTr, c.UsedBytes);
+    NrtB3(c, 199, 71, 16);
+    X64PutU32(c, 1);
+    EncRet(c);
+
+    // rt_arena_append_str(rdi=a_ptr, rsi=s)
+    o.ArenaAppendStr = c.UsedBytes;
+    NrtB3(c, 72, 133, 246);
+    u32 jAsNull = NrtJ8(c, 116);
+    NrtB3(c, 72, 139, 15);
+    NrtB3(c, 139, 71, 8);
+    NrtB3(c, 139, 87, 12);
+    u32 asLp = c.UsedBytes;
+    NrtB3(c, 68, 138, 6);
+    NrtB3(c, 69, 132, 192);
+    u32 jAsDone = NrtJ8(c, 116);
+    NrtB2(c, 57, 208);
+    u32 jAsFull = NrtJ8(c, 115);
+    NrtB4(c, 68, 136, 4, 1);
+    NrtB2(c, 255, 192);
+    NrtB3(c, 72, 255, 198);
+    NrtLoopJ8(c, 235, asLp);
+    NrtPatchJ8(c, jAsFull, c.UsedBytes);
+    NrtB3(c, 199, 71, 16);
+    X64PutU32(c, 1);
+    NrtPatchJ8(c, jAsDone, c.UsedBytes);
+    NrtB3(c, 137, 71, 8);
+    NrtPatchJ8(c, jAsNull, c.UsedBytes);
+    EncRet(c);
+
+    // rt_arena_append_u64(rdi=a_ptr, rsi=val)
+    o.ArenaAppendU64 = c.UsedBytes;
+    EncPush(c, 3);
+    EncSubRspImm32(c, 40);
+    EncMovRR(c, 3, 7);
+    EncMovRR(c, 0, 6);
+    NrtB4(c, 72, 141, 116, 36);
+    X64PutU8(c, 32);
+    NrtB3(c, 72, 255, 206);
+    NrtB3(c, 198, 6, 0);
+    EncMovImm32(c, 1, 10);
+    u32 auLp = c.UsedBytes;
+    EncXorRR(c, 2, 2);
+    EncDivR(c, 1);
+    NrtB3(c, 128, 194, 48);
+    NrtB3(c, 72, 255, 206);
+    NrtB2(c, 136, 22);
+    NrtB3(c, 72, 133, 192);
+    NrtLoopJ8(c, 117, auLp);
+    EncMovRR(c, 7, 3);
+    NrtCallRt(c, rels, o.ArenaAppendStr);
+    EncAddRspImm32(c, 40);
+    EncPop(c, 3);
+    EncRet(c);
+
+    // rt_arena_as_str(rdi=a_ptr) -> str
+    o.ArenaAsStr = c.UsedBytes;
+    NrtB3(c, 72, 139, 15);
+    NrtB3(c, 72, 133, 201);
+    u32 jAs1 = NrtJ8(c, 116);
+    NrtB3(c, 139, 87, 12);
+    NrtB2(c, 133, 210);
+    u32 jAs2 = NrtJ8(c, 116);
+    NrtB3(c, 139, 71, 8);
+    NrtB2(c, 57, 208);
+    u32 jAsFit = NrtJ8(c, 114);
+    NrtB3(c, 141, 66, 255);
+    NrtPatchJ8(c, jAsFit, c.UsedBytes);
+    NrtB4(c, 198, 4, 1, 0);
+    EncMovRR(c, 0, 1);
+    EncRet(c);
+    u32 asEmp = c.UsedBytes;
+    NrtPatchJ8(c, jAs1, asEmp);
+    NrtPatchJ8(c, jAs2, asEmp);
+    NrtRipOpBss(c, rels, 72, 141, 5, 16);
+    EncRet(c);
+
+    // rt_arena_byte_at(rdi=a_ptr, esi=idx) -> u8
+    o.ArenaByteAt = c.UsedBytes;
+    NrtB2(c, 137, 246);
+    NrtB3(c, 59, 119, 8);
+    u32 jBaZ = NrtJ8(c, 115);
+    NrtB3(c, 72, 139, 15);
+    NrtB4(c, 15, 182, 4, 49);
+    EncRet(c);
+    NrtPatchJ8(c, jBaZ, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    EncRet(c);
+
+    // rt_arena_set_byte(rdi=a_ptr, esi=idx, dl=b)
+    o.ArenaSetByte = c.UsedBytes;
+    NrtB2(c, 137, 246);
+    NrtB3(c, 59, 119, 12);
+    u32 jSbD = NrtJ8(c, 115);
+    NrtB3(c, 72, 139, 15);
+    NrtB3(c, 136, 20, 49);
+    NrtPatchJ8(c, jSbD, c.UsedBytes);
+    EncRet(c);
+
+    // rt_arena_push_u64(rdi=a_ptr, rsi=val) -> u32 off
+    o.ArenaPushU64 = c.UsedBytes;
+    NrtB3(c, 139, 71, 8);
+    NrtB3(c, 141, 72, 8);
+    NrtB3(c, 59, 79, 12);
+    u32 jPuT = NrtJ8(c, 119);
+    NrtB3(c, 72, 139, 23);
+    NrtB4(c, 72, 137, 52, 2);
+    NrtB3(c, 137, 79, 8);
+    EncRet(c);
+    NrtPatchJ8(c, jPuT, c.UsedBytes);
+    NrtB3(c, 199, 71, 16);
+    X64PutU32(c, 1);
+    EncXorRR(c, 0, 0);
+    EncRet(c);
+
+    // rt_arena_get_u64(rdi=a_ptr, esi=idx) -> u64
+    o.ArenaGetU64 = c.UsedBytes;
+    NrtB2(c, 137, 246);
+    NrtB4(c, 72, 141, 4, 245);
+    X64PutU32(c, 8);
+    NrtB3(c, 139, 87, 12);
+    NrtB3(c, 72, 57, 208);
+    u32 jGuZ = NrtJ8(c, 119);
+    NrtB3(c, 72, 139, 15);
+    NrtB4(c, 72, 139, 4, 241);
+    EncRet(c);
+    NrtPatchJ8(c, jGuZ, c.UsedBytes);
+    EncXorRR(c, 0, 0);
+    EncRet(c);
+
+    return o;
+}
+
+claim "P5.8 nat_rt_data_x64 policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
