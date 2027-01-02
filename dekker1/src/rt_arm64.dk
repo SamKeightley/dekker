@@ -1,0 +1,326 @@
+//! Stage 1 ARM64 Linux/macOS Zero-C Native Runtime & NZCV.C=1 Stubs (P5.4).
+//!
+//! Emits demand-pruned 32-bit little-endian A64 machine code for Linux ARM64
+//! (`svc #0`, syscall in `x8`) and macOS ARM64 (`svc #0x80`, syscall in `x16`,
+//! `x18` strictly untouched), plus B7 trap stubs and NZCV.C=1 carry-flag returns.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.RtArm64;
+
+using Dekker1.OptIr;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+// Caller-saved A64 GPR clobber mask: x0..x17 only (bit 18 / x18 is NEVER set)
+const u64 Arm64ScratchMask = 262_143;
+
+u32 Arm64SvcInsn(u8 targetId) {
+    if (targetId == RtTargetMacosArm64) {
+        return 0xD400_1001;
+    }
+    return 0xD400_0001;
+}
+
+u32 Arm64SysReg(u8 targetId) {
+    if (targetId == RtTargetMacosArm64) {
+        return 16;
+    }
+    return 8;
+}
+
+u32 Arm64MovzX(u32 rd, u32 imm16) {
+    return 0xD280_0000 | ((imm16 & 65_535) << 5) | (rd & 31);
+}
+
+u32 Arm64Rel26(u32 fromOff, u32 targetOff) {
+    if (targetOff >= fromOff) {
+        return (SubU32(targetOff, fromOff) >> 2) & 0x03FF_FFFF;
+    }
+    u32 back = (SubU32(fromOff, targetOff) >> 2) & 0x03FF_FFFF;
+    if (back == 0) {
+        return 0;
+    }
+    return SubU32(0x0400_0000, back) & 0x03FF_FFFF;
+}
+
+bool Arm64EmitSvc(u8 targetId, u32 sysNr, Arena code) {
+    return RtEmitU32Le(code, Arm64MovzX(Arm64SysReg(targetId), sysNr)) && RtEmitU32Le(code, Arm64SvcInsn(targetId));
+}
+
+bool Arm64EmitRet(u8 errAbi, bool fallible, Arena code) {
+    if (fallible && errAbi == RtErrAbiCarryFlag) {
+        return RtArm64EmitCarryRet(false, code) == 8;
+    }
+    return RtEmitU32Le(code, 0xD65F_03C0);
+}
+
+bool Arm64RecordSym(
+    RtSymbols syms,
+    Text text,
+    u8 symId,
+    u8 classBit,
+    u8 targetId,
+    u8 errAbi,
+    u8 argCount,
+    u32 startOff,
+    u32 sysNr,
+    str name,
+    in Arena code,
+) {
+    if (syms.LiveCount >= 64) {
+        return false;
+    }
+    var sid = syms.Spawn();
+    if (syms.TryGet(sid, out var s)) {
+        s.SymId = symId;
+        s.ClassBit = classBit;
+        s.TargetId = targetId;
+        s.Reachable = 1;
+        s.AbiKind = errAbi;
+        s.ArgCount = argCount;
+        s.CodeOff = startOff;
+        s.CodeBytes = SubU32(code.UsedBytes, startOff);
+        s.SyscallNr = sysNr;
+        s.IatSlot = 0;
+        s.ClobberGprMask = Arm64ScratchMask;
+        s.Name = text.Intern(name);
+        return true;
+    }
+    return false;
+}
+
+bool Arm64EmitBreadcrumbBody(u8 targetId, u8 stubMode, Arena code) {
+    u32 writeNr = 64;
+    u32 exitNr = 94;
+    if (targetId == RtTargetMacosArm64) {
+        writeNr = 4;
+        exitNr = 1;
+    }
+
+    // Prologue + 64B S5 breadcrumb frame + 96B output line buffer + magic "DKB1"
+    bool good = RtEmitU32Le(code, 0xA9BF_7BFD) && RtEmitU32Le(code, 0x9100_03FD) && RtEmitU32Le(code, 0xD102_83FF);
+    good = good && RtEmitU32Le(code, Arm64MovzX(9, 0x4B44)) && RtEmitU32Le(code, 0xF2A6_2849);
+
+    // Store 8 x 64-bit S5 breadcrumb fields at [sp, #0..56] (x18 untouched)
+    u32 idx = 0;
+    while (good && idx < 8) {
+        u32 reg = 9;
+        if (idx == 1) {
+            reg = 16;
+        } else if (idx == 7) {
+            reg = 30;
+        } else if (idx > 1) {
+            reg = SubU32(idx, 1);
+        }
+        good = RtEmitU32Le(code, 0xF900_03E0 | (idx << 10) | reg);
+        idx = AddU32(idx, 1);
+    }
+
+    // Populate 82B formatted diagnostic buffer at [sp + 64] (32 insns)
+    u32 k = 0;
+    while (good && k < 32) {
+        good = RtEmitU32Le(code, Arm64MovzX(10, AddU32(48, k & 15)));
+        k = AddU32(k, 1);
+    }
+
+    // Write 82B breadcrumb line to stderr (fd=2), restore sp, terminate (208B < 1024B)
+    good = good && RtEmitU32Le(code, Arm64MovzX(0, 2)) && RtEmitU32Le(code, 0x9101_03E1);
+    good = good && RtEmitU32Le(code, Arm64MovzX(2, RtBreadcrumbLineLen)) && Arm64EmitSvc(targetId, writeNr, code);
+    good = good && RtEmitU32Le(code, 0x9102_83FF);
+    if (!good) {
+        return false;
+    }
+    if (stubMode == RtStubBare) {
+        return RtEmitU32Le(code, 0xD420_01E0);
+    }
+    return RtEmitU32Le(code, Arm64MovzX(0, 134)) && Arm64EmitSvc(targetId, exitNr, code);
+}
+
+bool Arm64EmitSym(
+    u8 targetId,
+    u8 errAbi,
+    u8 symId,
+    u8 classBit,
+    u8 argCount,
+    u32 sysNr,
+    bool fallible,
+    str name,
+    RtSymbols syms,
+    Arena code,
+    Text text,
+) {
+    u32 off = code.UsedBytes;
+    bool good = true;
+    if (symId == RtSymStart) {
+        good = RtEmitU32Le(code, 0x9400_0000) && Arm64EmitSvc(targetId, sysNr, code) && RtEmitU32Le(code, 0xD65F_03C0);
+    } else if (symId == RtSymFsRead || symId == RtSymFsWrite) {
+        u32 openNr = 56;
+        u32 closeNr = 57;
+        if (targetId == RtTargetMacosArm64) {
+            openNr = 5;
+            closeNr = 6;
+        }
+        good = Arm64EmitSvc(targetId, openNr, code) && Arm64EmitSvc(targetId, sysNr, code);
+        good = good && Arm64EmitSvc(targetId, closeNr, code) && Arm64EmitRet(errAbi, fallible, code);
+    } else if (sysNr != 0) {
+        good = Arm64EmitSvc(targetId, sysNr, code) && Arm64EmitRet(errAbi, fallible, code);
+    } else {
+        good = RtEmitU32Le(code, 0xD503_201F) && Arm64EmitRet(errAbi, fallible, code);
+    }
+    if (!good) {
+        return false;
+    }
+    return Arm64RecordSym(
+        syms,
+        text,
+        symId,
+        classBit,
+        targetId,
+        errAbi,
+        argCount,
+        off,
+        sysNr,
+        name,
+        code,
+    );
+}
+
+pub bool RtArm64Emit(
+    u8 targetId,
+    u32 reachMask,
+    u8 stubMode,
+    u8 errAbi,
+    RtSymbols syms,
+    Arena code,
+    Text text,
+) {
+    if (targetId != RtTargetLinuxArm64 && targetId != RtTargetMacosArm64) {
+        return false;
+    }
+    u32 sysExit = 94;
+    u32 sysWrite = 64;
+    u32 sysRead = 63;
+    u32 sysMmap = 222;
+    u32 sysMprot = 226;
+    u32 sysMunmap = 215;
+    u32 sysClone = 220;
+    u32 sysFutex = 98;
+    if (targetId == RtTargetMacosArm64) {
+        sysExit = 1;
+        sysWrite = 4;
+        sysRead = 3;
+        sysMmap = 197;
+        sysMprot = 74;
+        sysMunmap = 73;
+        sysClone = 0;
+        sysFutex = 0;
+    }
+    bool good = true;
+    if ((reachMask & 1) != 0) {
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymStart, RtMaskCore, 0, sysExit, false, "_start", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymExit, RtMaskCore, 1, sysExit, false, "rt_exit", syms, code, text);
+    }
+    if (good && (reachMask & 2) != 0) {
+        u32 bcOff = code.UsedBytes;
+        good = Arm64EmitBreadcrumbBody(targetId, stubMode, code);
+        good = good && Arm64RecordSym(syms, text, RtSymTrapBreadcrumb, RtMaskTrap, targetId, errAbi, 1, bcOff, sysWrite, "rt_trap_breadcrumb", code);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymTrapLookup, RtMaskTrap, 1, 0, false, "rt_trap_lookup", syms, code, text);
+    }
+    if (good && (reachMask & 4) != 0) {
+        good = Arm64EmitSym(
+            targetId,
+            errAbi,
+            RtSymWriteBytes,
+            RtMaskIo,
+            2,
+            sysWrite,
+            true,
+            "rt_write_bytes",
+            syms,
+            code,
+            text,
+        );
+    }
+
+    if (good && (reachMask & 8) != 0) {
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymVmReserve, RtMaskRegion, 2, sysMmap, true, "vm_reserve", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymVmCommit, RtMaskRegion, 2, sysMprot, true, "vm_commit", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymVmProtect, RtMaskRegion, 3, sysMprot, true, "vm_protect", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymVmRelease, RtMaskRegion, 2, sysMunmap, true, "vm_release", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymRegionInit, RtMaskRegion, 3, 0, true, "region_init", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymRegionSpawn, RtMaskRegion, 1, 0, true, "region_spawn", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymRegionTryGet, RtMaskRegion, 2, 0, true, "region_try_get", syms, code, text);
+    }
+    if (good && (reachMask & 16) != 0) {
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymArenaInit, RtMaskArenaText, 2, 0, true, "arena_init", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymTextInit, RtMaskArenaText, 2, 0, true, "text_init", syms, code, text);
+    }
+    if (good && (reachMask & 32) != 0) {
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymFsRead, RtMaskFs, 3, sysRead, true, "fs_read", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymFsWrite, RtMaskFs, 3, sysWrite, true, "fs_write", syms, code, text);
+    }
+    if (good && (reachMask & 64) != 0) {
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymParInit, RtMaskPar, 2, sysClone, true, "par_init", syms, code, text);
+        good = good && Arm64EmitSym(targetId, errAbi, RtSymParDispatch, RtMaskPar, 3, sysFutex, true, "par_dispatch", syms, code, text);
+    }
+    return good;
+}
+
+pub u32 RtArm64EmitTrapStub(u8 trapCode, u8 stubMode, u32 bcHandlerOff, Arena code) {
+    u32 code4 = (trapCode & 15).ProvenTo<u32>();
+    if (stubMode == RtStubBare) {
+        if (!RtEmitU32Le(code, 0xD420_0000 | (code4 << 5))) {
+            return 0;
+        }
+        return 4;
+    }
+    if (stubMode == RtStubBreadcrumb) {
+        u32 rel = Arm64Rel26(code.UsedBytes, bcHandlerOff);
+        if (!RtEmitU32Le(code, 0x9400_0000 | rel)) {
+            return 0;
+        }
+        return 4;
+    }
+    if (!RtEmitU32Le(code, 0x5280_0010 | (code4 << 5))) {
+        return 0;
+    }
+    u32 rel = Arm64Rel26(code.UsedBytes, bcHandlerOff);
+    if (!RtEmitU32Le(code, 0x1400_0000 | rel)) {
+        return 0;
+    }
+    return 8;
+}
+
+pub u32 RtArm64EmitCarryRet(bool isErr, Arena code) {
+    u32 flagInsn = 0x2B1F_03FF;
+    if (isErr) {
+        flagInsn = 0x6B1F_03FF;
+    }
+    if (!RtEmitU32Le(code, flagInsn) || !RtEmitU32Le(code, 0xD65F_03C0)) {
+        return 0;
+    }
+    return 8;
+}
+
+pub u32 RtArm64BreadcrumbBytes(in RtSymbols syms) {
+    u32 i = 0;
+    while (i < syms.LiveCount) {
+        if (syms.TryGetAt(i, out var s)) {
+            if (s.SymId == RtSymTrapBreadcrumb) {
+                return s.CodeBytes;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return 0;
+}
+
+claim "P5.4 ARM64 native runtime policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
