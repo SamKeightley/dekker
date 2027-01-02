@@ -1861,7 +1861,7 @@ i32 AppProcessPackageEx(
             libraryMode,
             proveElide,
             pkgBcastEmit,
-            proveJson,
+            proveJson | (pkgCt << 30),
             lastNs,
             text,
             pkgDiags,
@@ -2404,7 +2404,9 @@ void PrintCliUsage() {
     PrintStr("  dekker1 explain <code>");
     PrintStr("  dekker1 context <file.dk>");
     PrintStr("  dekker1 prove <file.dk|file.bck|dekker.toml> [--mode=dev|--mode=release] [--solver=builtin|--solver=auto] [--max-solver-ms <N>] [--out <dekker.proofs.json>] [--json]");
-    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta|--emit=bcast|--emit=bcast-bin|--emit=lir] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
+    PrintStr("  dekker1 build <file.dk|file.bck|dekker.toml> [--emit=c23|--emit=c-lib|--emit=dmeta|--emit=bcast|--emit=bcast-bin|--emit=lir|--emit=asm|--emit=elf|--emit=pe|--emit=macho|--emit=wasm|--emit=wat] [--verify-codegen] [--header <out.h>] [--single-thread-deterministic] [--opt=size] [--prove-elide|--release] [-o] <out>");
+    PrintStr("  dekker1 verify <file.dk|file.bck|dekker.toml> [--wcet] [--ct-isa] [--verify-codegen] [--target=win-x64|linux-x64|linux-arm64|macos-arm64|wasm32] [--json]");
+    PrintStr("  dekker1 watch --hot <old.dk> [<new.dk>] [-o <patch.dkhot>] [--once] [--target=...] [--json]");
     PrintStr("  dekker1 build-pkg <dekker.toml> [--emit=c23|--emit=c-lib|--emit=bcast|--emit=bcast-bin|--emit=lir] <out>");
     PrintStr("  dekker1 inspect <file.dk|file.bck|dekker.toml> [--bcast] [--lir] [--dyn] [--json] [--prove-elide|--release] [--emit=c-lib]");
     PrintStr("  dekker1 build-pe <file.dk> <out.exe>");
@@ -2506,13 +2508,14 @@ i32 AppWriteX64Artifact(
     return 0;
 }
 
-// Frame-isolated Stage 1 x86-64 codegen stage (P5.5)
+// Frame-isolated Stage 1 x86-64 codegen stage (P5.5 / P5.7 --verify-codegen)
 [Capability(Fs)]
 X64Report AppRunX64Stage(
     str labelPath,
     str outPath,
     X64Config cfg,
     bool doWrite,
+    bool verifyCodegen,
     in LirFns lFns,
     in LirBlocks lBlocks,
     in LirInsts lInsts,
@@ -2550,6 +2553,28 @@ X64Report AppRunX64Stage(
         xCode,
     );
 
+    if (verifyCodegen && rep.Ok && rep.VerifyErrors == 0) {
+        using var tvHex = Arena.Scratch(1.KB);
+        TvReport tvRep = TvVerifyModule(
+            cfg.TargetId,
+            false,
+            lFns,
+            lBlocks,
+            lInsts,
+            lConsts,
+            xFns,
+            xCode,
+            tvHex,
+        );
+
+        if (!tvRep.Ok || tvRep.VerifyErrors > 0) {
+            PrintStr("[ERROR] Translation validation (--verify-codegen) failed (fail-closed)");
+            PrintU64("TV FirstErrKind", tvRep.FirstErrKind);
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+            return rep;
+        }
+    }
     if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
         if (AppWriteX64Artifact(labelPath, outPath, cfg, rep, xFns, xRelocs, xStrs, xLines, text, xRdata, xCode) != 0) {
             rep.Ok = false;
@@ -2613,13 +2638,14 @@ i32 AppWriteArm64Artifact(
     return 0;
 }
 
-// Frame-isolated Stage 1 ARM64 codegen stage (P5.6)
+// Frame-isolated Stage 1 ARM64 codegen stage (P5.6 / P5.7 --verify-codegen)
 [Capability(Fs)]
 Arm64Report AppRunArm64Stage(
     str labelPath,
     str outPath,
     Arm64Config cfg,
     bool doWrite,
+    bool verifyCodegen,
     in LirFns lFns,
     in LirBlocks lBlocks,
     in LirInsts lInsts,
@@ -2657,6 +2683,28 @@ Arm64Report AppRunArm64Stage(
         aCode,
     );
 
+    if (verifyCodegen && rep.Ok && rep.VerifyErrors == 0) {
+        using var tvHex = Arena.Scratch(1.KB);
+        TvReport tvRep = TvVerifyModule(
+            cfg.TargetId,
+            false,
+            lFns,
+            lBlocks,
+            lInsts,
+            lConsts,
+            aFns,
+            aCode,
+            tvHex,
+        );
+
+        if (!tvRep.Ok || tvRep.VerifyErrors > 0) {
+            PrintStr("[ERROR] ARM64 translation validation (--verify-codegen) failed (fail-closed)");
+            PrintU64("TV FirstErrKind", tvRep.FirstErrKind);
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+            return rep;
+        }
+    }
     if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
         if (AppWriteArm64Artifact(labelPath, outPath, cfg, rep, aFns, aRelocs, aStrs, aLines, text, aRdata, aCode) != 0) {
             rep.Ok = false;
@@ -2666,13 +2714,14 @@ Arm64Report AppRunArm64Stage(
     return rep;
 }
 
-// Frame-isolated Stage 1 Wasm32 codegen & artifact stage (P5.6)
+// Frame-isolated Stage 1 Wasm32 codegen & artifact stage (P5.6 / P5.7 --verify-codegen)
 [Capability(Fs)]
 WasmReport AppRunWasmStage(
     str labelPath,
     str outPath,
     WasmConfig cfg,
     bool doWrite,
+    bool verifyCodegen,
     in LirFns lFns,
     in LirBlocks lBlocks,
     in LirInsts lInsts,
@@ -2704,6 +2753,28 @@ WasmReport AppRunWasmStage(
         wBin,
     );
 
+    if (verifyCodegen && rep.Ok && rep.VerifyErrors == 0) {
+        using var tvHex = Arena.Scratch(1.KB);
+        TvReport tvRep = TvVerifyModule(
+            RtTargetLinuxX64,
+            true,
+            lFns,
+            lBlocks,
+            lInsts,
+            lConsts,
+            wFns,
+            wBin,
+            tvHex,
+        );
+
+        if (!tvRep.Ok || tvRep.VerifyErrors > 0) {
+            PrintStr("[ERROR] Wasm32 translation validation (--verify-codegen) failed (fail-closed)");
+            PrintU64("TV FirstErrKind", tvRep.FirstErrKind);
+            rep.Ok = false;
+            rep.VerifyErrors = AddU32(rep.VerifyErrors, 1);
+            return rep;
+        }
+    }
     if (doWrite && rep.Ok && rep.VerifyErrors == 0) {
         if (cfg.OutKind == WasmOutWat) {
             using var watBuf = Arena.Scratch(2.MB);
@@ -3107,6 +3178,7 @@ i32 AppRunOptRegPerfStage(
     str labelPath,
     str pgoPath,
     in Decls decls,
+    in Params params,
     in Attrs attrs,
     in TypeNodes typeNodes,
     LirFns lFns,
@@ -3147,6 +3219,8 @@ i32 AppRunOptRegPerfStage(
     bool isWasmTarget = (inspectFlags & 16_777_216) != 0;
     u32 enableMte = (inspectFlags >> 25) & 1;
     u32 wasmSimd = (inspectFlags >> 26) & 1;
+    bool wantVerify = (inspectFlags & 939_524_096) != 0;
+    bool wantTvBuild = (inspectFlags & 536_870_912) != 0;
     bool wantJson = (inspectFlags & 8) != 0;
 
     using var pgoCounts = OptPgoCounts.Init();
@@ -3211,6 +3285,26 @@ i32 AppRunOptRegPerfStage(
             PrintU64("FirstErrKind", postVer.FirstErrKind);
             return 1;
         }
+    }
+
+    if (emitKind == 4 && wantVerify) {
+        return AppRunVerifyDispatch(
+            labelPath,
+            inspectFlags,
+            decls,
+            params,
+            attrs,
+            typeNodes,
+            lFns,
+            lBlocks,
+            lInsts,
+            lOps,
+            lPhis,
+            lPhiArgs,
+            lVRegs,
+            lConsts,
+            text,
+        );
     }
 
     using var abiSigs = RegAbiSigs.Init();
@@ -3344,6 +3438,7 @@ i32 AppRunOptRegPerfStage(
                 pgoPath,
                 wCfg,
                 true,
+                wantTvBuild,
                 lFns,
                 lBlocks,
                 lInsts,
@@ -3391,6 +3486,7 @@ i32 AppRunOptRegPerfStage(
                 pgoPath,
                 aCfg,
                 true,
+                wantTvBuild,
                 lFns,
                 lBlocks,
                 lInsts,
@@ -3427,6 +3523,7 @@ i32 AppRunOptRegPerfStage(
             pgoPath,
             bCfg,
             true,
+            wantTvBuild,
             lFns,
             lBlocks,
             lInsts,
@@ -3487,6 +3584,7 @@ i32 AppRunOptRegPerfStage(
             "",
             iCfg,
             false,
+            false,
             lFns,
             lBlocks,
             lInsts,
@@ -3543,6 +3641,7 @@ i32 AppRunOptRegPerfStage(
                 "",
                 iaCfg,
                 false,
+                false,
                 lFns,
                 lBlocks,
                 lInsts,
@@ -3574,6 +3673,7 @@ i32 AppRunOptRegPerfStage(
                 labelPath,
                 "",
                 iwCfg,
+                false,
                 false,
                 lFns,
                 lBlocks,
@@ -3752,12 +3852,13 @@ i32 AppRunLirStage(
 
     if (
         emitKind >= 5
-        || (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128 | 2_097_152 | 4_194_304 | 8_388_608)) != 0)
+        || (emitKind == 4 && (inspectFlags & (16 | 32 | 64 | 128 | 2_097_152 | 4_194_304 | 8_388_608 | 939_524_096)) != 0)
     ) {
         return AppRunOptRegPerfStage(
             labelPath,
             outPath,
             decls,
+            params,
             attrs,
             typeNodes,
             lFns,
@@ -4289,7 +4390,7 @@ i32 RunCliModeEx(
             );
         }
 
-        if (StrEq(cmd, "inspect")) {
+        if (StrEq(cmd, "inspect") || StrEq(cmd, "verify")) {
             return AppProcessPackageEx(
                 filePath,
                 "",
@@ -4594,6 +4695,7 @@ i32 RunCliModeEx(
             || StrEq(cmd, "build-wasm")
             || StrEq(cmd, "build-wat")
             || StrEq(cmd, "inspect")
+            || StrEq(cmd, "verify")
         ) {
             if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
                 EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
@@ -4646,7 +4748,7 @@ i32 RunCliModeEx(
                 libraryMode,
                 proveElide,
                 bckEmitKind,
-                proveJson,
+                proveJson | (ast.PolicyConstantTime << 30),
                 ast.Namespace,
                 text,
                 diags,
@@ -4924,6 +5026,7 @@ i32 RunCliModeEx(
         || StrEq(cmd, "build-wasm")
         || StrEq(cmd, "build-wat")
         || StrEq(cmd, "inspect")
+        || StrEq(cmd, "verify")
     ) {
         if (dir.ErrorCount > 0 || DiagErrorCount(diags) > 0) {
             EmitRenderedDiags(diags, text, filePath, srcBuf.AsStr(), diagFormat);
@@ -4976,7 +5079,7 @@ i32 RunCliModeEx(
             libraryMode,
             proveElide,
             dkEmitKind,
-            proveJson,
+            proveJson | (ast.PolicyConstantTime << 30),
             ast.Namespace,
             text,
             diags,
@@ -7598,6 +7701,7 @@ i32 Main() {
         u32 bStubMode = 0;
         u32 bIsa = 0;
         u32 bDbgLines = 0;
+        u32 bVerifyCg = 0;
         str inPath = "";
         str outPath = "";
         str hdrPath = "";
@@ -7699,6 +7803,8 @@ i32 Main() {
                 bStubMode = 2;
             } else if (StrEq(ba, "--debug-lines")) {
                 bDbgLines = 1;
+            } else if (StrEq(ba, "--verify-codegen")) {
+                bVerifyCg = 1;
             } else if (StrEq(ba, "--prove-elide") || StrEq(ba, "--release")) {
                 proveElide = 1;
             } else if (StrEq(ba, "--header")) {
@@ -7769,7 +7875,7 @@ i32 Main() {
         } else if (emitTarget == 10) {
             buildCmd = "build-wat";
         }
-        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20) | (bIsWasm << 24) | (bMte << 25) | (bWasmSimd << 26);
+        u32 bPackFlags = (bOptMode << 8) | (bTarget << 10) | (libMode << 12) | (proveElide << 13) | (bErrAbi << 14) | (singleThread << 15) | (bStubMode << 16) | (bIsa << 18) | (bDbgLines << 20) | (bIsWasm << 24) | (bMte << 25) | (bWasmSimd << 26) | (bVerifyCg << 29);
         return RunCliModeEx(
             buildCmd,
             inPath,
@@ -7782,6 +7888,90 @@ i32 Main() {
             proveElide,
             SmtcDefaultOptions(0, 0),
             bPackFlags,
+        );
+    }
+
+    if (StrEq(arg1, "verify")) {
+        str verPath = "";
+        u32 vFlags = 0;
+        u32 vOpt = 0;
+        u32 vTarget = 1;
+        u32 vIsWasm = 0;
+        u32 vIsa = 0;
+        u32 vMte = 0;
+        u32 vWasmSimd = 0;
+        u32 vi = 2;
+        while (vi < argc) {
+            var va = CliArgAt(vi);
+            if (StrEq(va, "--wcet")) {
+                vFlags = vFlags | 134_217_728;
+            } else if (StrEq(va, "--ct-isa")) {
+                vFlags = vFlags | 268_435_456;
+            } else if (StrEq(va, "--verify-codegen")) {
+                vFlags = vFlags | 536_870_912;
+            } else if (StrEq(va, "--json")) {
+                vFlags = vFlags | 8;
+            } else if (StrEq(va, "--target=win-x64") || StrEq(va, "--target=win64")) {
+                vTarget = 0;
+            } else if (StrEq(va, "--target=linux-x64") || StrEq(va, "--target=sysv")) {
+                vTarget = 1;
+            } else if (StrEq(va, "--target=linux-arm64") || StrEq(va, "--target=aapcs64")) {
+                vTarget = 2;
+            } else if (StrEq(va, "--target=macos-arm64")) {
+                vTarget = 3;
+            } else if (StrEq(va, "--target=wasm32") || StrEq(va, "--target=wasm32-wasi")) {
+                vIsWasm = 1;
+            } else if (StrEq(va, "--opt=none")) {
+                vOpt = 0;
+            } else if (StrEq(va, "--opt=speed")) {
+                vOpt = 1;
+            } else if (StrEq(va, "--opt=size")) {
+                vOpt = 2;
+            } else if (StrEq(va, "--opt=lowpower")) {
+                vOpt = 3;
+            } else if (StrEq(va, "--isa=sse2") || StrEq(va, "--isa=neon")) {
+                vIsa = 0;
+            } else if (StrEq(va, "--isa=avx2") || StrEq(va, "--isa=sve2")) {
+                vIsa = 1;
+            } else if (StrEq(va, "--isa=avx512")) {
+                vIsa = 2;
+            } else if (StrEq(va, "--isa=auto")) {
+                vIsa = 3;
+            } else if (StrEq(va, "--isa=simd128")) {
+                vWasmSimd = 1;
+            } else if (StrEq(va, "--mte")) {
+                vMte = 1;
+            } else if (StrLen(va) > 0 && StrByteAt(va, 0) == 45) {
+                PrintStr("[ERROR] Unknown verify flag");
+                return 2;
+            } else if (StrLen(verPath) == 0) {
+                verPath = va;
+            } else {
+                PrintStr("[ERROR] `verify` accepts one input target");
+                return 2;
+            }
+            vi = AddU32(vi, 1);
+        }
+        if (StrLen(verPath) == 0) {
+            PrintStr("[ERROR] `dekker1 verify` requires a `<file.dk|file.bck|dekker.toml>` target");
+            return 2;
+        }
+        if ((vFlags & 939_524_096) == 0) {
+            vFlags = vFlags | 939_524_096;
+        }
+        vFlags = vFlags | (vOpt << 8) | (vTarget << 10) | (vIsa << 18) | (vIsWasm << 24) | (vMte << 25) | (vWasmSimd << 26);
+        return RunCliModeEx(
+            "verify",
+            verPath,
+            "",
+            "",
+            0,
+            0,
+            0,
+            0,
+            0,
+            SmtcDefaultOptions(0, 0),
+            vFlags,
         );
     }
 
