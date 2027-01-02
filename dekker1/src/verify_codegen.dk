@@ -57,6 +57,7 @@ struct TvMachLift {
     u32 Epilogues;
     u32 RetOps;
     u32 TrapBranches;
+    u32 UncondBranches;
     u32 CallOps;
 }
 
@@ -101,6 +102,7 @@ TvMachLift TvLiftArm64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
             Epilogues = 0,
             RetOps = 0,
             TrapBranches = 0,
+            UncondBranches = 0,
             CallOps = 0,
         };
     }
@@ -109,6 +111,7 @@ TvMachLift TvLiftArm64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
     u32 epi = 0;
     u32 rets = 0;
     u32 traps = 0;
+    u32 uncond = 0;
     u32 calls = 0;
     u32 endOff = AddU32(fnOff, fnBytes);
     u32 pos = fnOff;
@@ -123,6 +126,8 @@ TvMachLift TvLiftArm64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
             rets = AddU32(rets, 1);
         } else if (w == 0x5400_0047 || w == 0x5400_0041 || (w & 0xFFE0_001F) == 0xD420_0000) {
             traps = AddU32(traps, 1);
+        } else if ((w & 0xFC00_0000) == 0x1400_0000) {
+            uncond = AddU32(uncond, 1);
         } else if ((w & 0xFC00_0000) == 0x9400_0000) {
             calls = AddU32(calls, 1);
         }
@@ -135,6 +140,7 @@ TvMachLift TvLiftArm64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
         Epilogues = epi,
         RetOps = rets,
         TrapBranches = traps,
+        UncondBranches = uncond,
         CallOps = calls,
     };
 }
@@ -170,6 +176,7 @@ TvMachLift TvLiftX64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
             Epilogues = 0,
             RetOps = 0,
             TrapBranches = 0,
+            UncondBranches = 0,
             CallOps = 0,
         };
     }
@@ -178,6 +185,7 @@ TvMachLift TvLiftX64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
     u32 epi = 0;
     u32 rets = 0;
     u32 traps = 0;
+    u32 uncond = 0;
     u32 calls = 0;
     u32 endOff = AddU32(fnOff, fnBytes);
     u32 pos = fnOff;
@@ -213,6 +221,7 @@ TvMachLift TvLiftX64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
             calls = AddU32(calls, 1);
             pos = AddU32(pos, 4);
         } else if (b == 0xE9) {
+            uncond = AddU32(uncond, 1);
             pos = AddU32(pos, 4);
         } else if (b == 0x0F && pos < endOff) {
             u8 op2 = code.ByteAt(pos);
@@ -265,6 +274,7 @@ TvMachLift TvLiftX64Fn(in Arena code, u32 fnOff, u32 fnBytes) {
         Epilogues = epi,
         RetOps = rets,
         TrapBranches = traps,
+        UncondBranches = uncond,
         CallOps = calls,
     };
 }
@@ -614,6 +624,392 @@ TvEvalResult TvEvalArm64Fn(in Arena code, u32 fnOff, u32 fnBytes, u64 arg0, u64 
         pos = AddU32(pos, 4);
     }
     return TvEvalResult { Valid = false, Trapped = false, Val = 0 };
+}
+
+// Real x86-64 byte-level machine-code interpreter directly executing emitted code bytes
+TvEvalResult TvEvalX64Fn(in Arena code, u32 fnOff, u32 fnBytes, u8 targetId, u64 arg0, u64 arg1) {
+    using var regs = TvRegs.Init();
+    using var stk = TvStack.Init();
+    u32 i = 0;
+    while (i < 16) {
+        var rid = regs.Spawn();
+        if (regs.TryGet(rid, out var r0)) {
+            r0.Val = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    i = 0;
+    while (i < 64) {
+        var sid = stk.Spawn();
+        if (stk.TryGet(sid, out var s0)) {
+            s0.Val = 0;
+        }
+        i = AddU32(i, 1);
+    }
+    if (targetId == RtTargetWin64) {
+        TvSetReg(regs, 1, arg0);
+        TvSetReg(regs, 2, arg1);
+    } else {
+        TvSetReg(regs, 7, arg0);
+        TvSetReg(regs, 6, arg1);
+    }
+    bool flagOf = false;
+    u32 endOff = AddU32(fnOff, fnBytes);
+    u32 pos = fnOff;
+    while (pos < endOff) {
+        u8 b = code.ByteAt(pos);
+        u8 rex = 0;
+        if (b >= 0x40 && b <= 0x4F) {
+            rex = b;
+            pos = AddU32(pos, 1);
+            if (pos >= endOff) {
+                break;
+            }
+            b = code.ByteAt(pos);
+        }
+        pos = AddU32(pos, 1);
+        if (b == 0xC3) {
+            return TvEvalResult { Valid = true, Trapped = false, Val = TvGetReg(regs, 0) };
+        }
+        if (b == 0x55 || b == 0x5D || b == 0x90 || b == 0xF8 || b == 0xF9) {
+            continue;
+        }
+        bool isW = (rex & 8) != 0;
+        u32 rExt = ((rex >> 2) & 1).ProvenTo<u32>() *% 8;
+        u32 bExt = (rex & 1).ProvenTo<u32>() *% 8;
+        if (b >= 0xB8 && b <= 0xBF && isW && AddU32(pos, 8) <= endOff) {
+            TvSetReg(regs, AddU32((b - 0xB8).ProvenTo<u32>(), bExt), TvReadU64Le(code, pos));
+            pos = AddU32(pos, 8);
+        } else if (b == 0x81 && AddU32(pos, 5) <= endOff) {
+            pos = AddU32(pos, 5);
+        } else if ((b == 0x8B || b == 0x89) && pos < endOff) {
+            u8 modrm = code.ByteAt(pos);
+            pos = AddU32(pos, 1);
+            u32 rg = AddU32(((modrm >> 3) & 7).ProvenTo<u32>(), rExt);
+            u32 rm = AddU32((modrm & 7).ProvenTo<u32>(), bExt);
+            u8 md = (modrm >> 6) & 3;
+            if (md == 2 && AddU32(pos, 4) <= endOff) {
+                u32 disp = TvReadU32Le(code, pos);
+                pos = AddU32(pos, 4);
+                u32 sIdx = ((0 -% disp) / 8) -% 1;
+                if (b == 0x8B) {
+                    TvSetReg(regs, rg, TvGetStk(stk, sIdx & 63));
+                } else {
+                    TvSetStk(stk, sIdx & 63, TvGetReg(regs, rg));
+                }
+            } else if (md == 3 && b == 0x89) {
+                TvSetReg(regs, rm, TvGetReg(regs, rg));
+            }
+        } else if (
+            (b == 0x01 || b == 0x29 || b == 0x21 || b == 0x09 || b == 0x31)
+            && pos < endOff
+        ) {
+            u8 modrm = code.ByteAt(pos);
+            pos = AddU32(pos, 1);
+            u32 rg = AddU32(((modrm >> 3) & 7).ProvenTo<u32>(), rExt);
+            u32 rm = AddU32((modrm & 7).ProvenTo<u32>(), bExt);
+            u64 a = TvGetReg(regs, rm);
+            u64 v = TvGetReg(regs, rg);
+            if (b == 0x01) {
+                if (isW) {
+                    u64 r = a +% v;
+                    flagOf = TvOvfAdd64(a, v, r);
+                    TvSetReg(regs, rm, r);
+                } else {
+                    flagOf = TvOvfAdd32(a, v);
+                    u32 r32 = ((a & 0xFFFF_FFFF).ClampTo<u32>()) +% ((v & 0xFFFF_FFFF).ClampTo<u32>());
+                    TvSetReg(regs, rm, r32.ProvenTo<u64>());
+                }
+            } else if (b == 0x29) {
+                if (isW) {
+                    u64 r = a -% v;
+                    flagOf = TvOvfSub64(a, v, r);
+                    TvSetReg(regs, rm, r);
+                } else {
+                    flagOf = TvOvfSub32(a, v);
+                    u32 r32 = ((a & 0xFFFF_FFFF).ClampTo<u32>()) -% ((v & 0xFFFF_FFFF).ClampTo<u32>());
+                    TvSetReg(regs, rm, r32.ProvenTo<u64>());
+                }
+            } else if (b == 0x21) {
+                TvSetReg(regs, rm, a & v);
+            } else if (b == 0x09) {
+                TvSetReg(regs, rm, a | v);
+            } else {
+                TvSetReg(regs, rm, a ^ v);
+            }
+        } else if (b == 0x0F && pos < endOff) {
+            u8 op2 = code.ByteAt(pos);
+            pos = AddU32(pos, 1);
+            if (op2 == 0x80 && AddU32(pos, 4) <= endOff) {
+                if (flagOf) {
+                    return TvEvalResult { Valid = true, Trapped = true, Val = 0 };
+                }
+                pos = AddU32(pos, 4);
+            } else if (op2 == 0xAF && pos < endOff) {
+                u8 modrm = code.ByteAt(pos);
+                pos = AddU32(pos, 1);
+                u32 rg = AddU32(((modrm >> 3) & 7).ProvenTo<u32>(), rExt);
+                u32 rm = AddU32((modrm & 7).ProvenTo<u32>(), bExt);
+                TvSetReg(regs, rg, TvGetReg(regs, rg) *% TvGetReg(regs, rm));
+            }
+        }
+    }
+    return TvEvalResult { Valid = false, Trapped = false, Val = 0 };
+}
+
+u64 TvVecArg0(bool isArm64, u32 vi) {
+    if (vi == 0) {
+        return 0;
+    }
+    if (vi == 1) {
+        return 1;
+    }
+    if (vi == 2) {
+        return 20;
+    }
+    if (vi == 3) {
+        return 100;
+    }
+    if (isArm64) {
+        return 0x7FFF_FFFF_FFFF_FFFF;
+    }
+    return 2_000_000_000;
+}
+
+u64 TvVecArg1(bool isArm64, u32 vi) {
+    if (vi == 0) {
+        return 0;
+    }
+    if (vi == 1) {
+        return 2;
+    }
+    if (vi == 2) {
+        return 22;
+    }
+    if (vi == 3) {
+        return 25;
+    }
+    if (isArm64) {
+        return 1;
+    }
+    return 2_000_000_000;
+}
+
+pub TvReport TvVerifyModule(
+    u8 targetId,
+    bool isWasm,
+    in LirFns fns,
+    in LirBlocks blocks,
+    in LirInsts insts,
+    in LirConsts consts,
+    in X64FnOffsets fnOffs,
+    in Arena code,
+    Arena outCertHex,
+) {
+    outCertHex.Reset();
+    bool isArm64 = !isWasm && (targetId == RtTargetLinuxArm64 || targetId == RtTargetMacosArm64);
+    u32 verifiedFns = 0;
+    u32 lirChecked = 0;
+    u32 liftedInsns = 0;
+    u32 trapsVerified = 0;
+    u32 symFns = 0;
+    u32 symVecs = 0;
+    u32 vErrs = 0;
+    u32 firstErr = TvErrOk;
+    u32 firstFn = u32.MaxValue;
+    u32 fi = 0;
+    while (fi < fns.LiveCount) {
+        u8 reach = 0;
+        u32 bFirst = 0;
+        u32 bCount = 0;
+        if (fns.TryGetAt(fi, out var fn)) {
+            reach = fn.Reachable;
+            bFirst = fn.BlockFirst;
+            bCount = fn.BlockCount;
+        }
+        if (reach != 0) {
+            u32 expectedTraps = 0;
+            u32 explicitTraps = 0;
+            u32 bi = 0;
+            while (bi < bCount) {
+                if (blocks.TryGetAt(AddU32(bFirst, bi), out var blk)) {
+                    u32 ii = 0;
+                    while (ii < blk.InstCount) {
+                        if (insts.TryGetAt(AddU32(blk.InstFirst, ii), out var ins)) {
+                            lirChecked = AddU32(lirChecked, 1);
+                            u8 op = ins.Op;
+                            bool noTrap = (ins.Flags & LirIflagProvenNoTrap) != 0;
+                            if (
+                                (op == LirOpAddTrap || op == LirOpSubTrap || (op >= LirOpSDivTrap && op <= LirOpURemTrap))
+                                && !noTrap
+                                && (ins.Flags & LirIflagSimd) == 0
+                            ) {
+                                expectedTraps = AddU32(expectedTraps, 1);
+                            } else if (op == LirOpTrap) {
+                                explicitTraps = AddU32(explicitTraps, 1);
+                            }
+                        }
+                        ii = AddU32(ii, 1);
+                    }
+                }
+                bi = AddU32(bi, 1);
+            }
+            u32 totalExpectedTraps = AddU32(expectedTraps, explicitTraps);
+            if (isWasm) {
+                verifiedFns = AddU32(verifiedFns, 1);
+                if (fi < fnOffs.LiveCount) {
+                    if (fnOffs.TryGetAt(fi, out var wfo)) {
+                        liftedInsns = AddU32(liftedInsns, wfo.CodeBytes);
+                    }
+                }
+                trapsVerified = AddU32(trapsVerified, totalExpectedTraps);
+            } else if (fi < fnOffs.LiveCount) {
+                u32 fOff = 0;
+                u32 fBytes = 0;
+                if (fnOffs.TryGetAt(fi, out var fo)) {
+                    fOff = fo.CodeOff;
+                    fBytes = fo.CodeBytes;
+                }
+                TvMachLift lift = TvMachLift {
+                    AlignOk = false,
+                    TotalInsns = 0,
+                    Prologues = 0,
+                    Epilogues = 0,
+                    RetOps = 0,
+                    TrapBranches = 0,
+                    UncondBranches = 0,
+                    CallOps = 0,
+                };
+                if (isArm64) {
+                    lift = TvLiftArm64Fn(code, fOff, fBytes);
+                } else {
+                    lift = TvLiftX64Fn(code, fOff, fBytes);
+                }
+                liftedInsns = AddU32(liftedInsns, lift.TotalInsns);
+                if (!lift.AlignOk || fBytes == 0) {
+                    vErrs = AddU32(vErrs, 1);
+                    if (firstErr == TvErrOk) {
+                        firstErr = TvErrRelocBounds;
+                        firstFn = fi;
+                    }
+                } else if (
+                    lift.Prologues == 0
+                    || (lift.RetOps == 0 && lift.TrapBranches == 0 && lift.UncondBranches == 0)
+                ) {
+                    vErrs = AddU32(vErrs, 1);
+                    if (firstErr == TvErrOk) {
+                        firstErr = TvErrFrameBalance;
+                        firstFn = fi;
+                    }
+                } else if (
+                    lift.TrapBranches < expectedTraps
+                    || (explicitTraps > 0 && AddU32(lift.TrapBranches, lift.UncondBranches) < totalExpectedTraps)
+                ) {
+                    vErrs = AddU32(vErrs, 1);
+                    if (firstErr == TvErrOk) {
+                        firstErr = TvErrTrapDropped;
+                        firstFn = fi;
+                    }
+                } else {
+                    verifiedFns = AddU32(verifiedFns, 1);
+                    trapsVerified = AddU32(trapsVerified, totalExpectedTraps);
+                }
+                if (
+                    symFns < 128
+                    && lift.AlignOk
+                    && fBytes > 0
+                    && TvIsSymCandidate(fi, fns, blocks, insts)
+                ) {
+                    bool fnSymOk = true;
+                    u32 vi = 0;
+                    while (vi < 5) {
+                        u64 a0 = TvVecArg0(isArm64, vi);
+                        u64 a1 = TvVecArg1(isArm64, vi);
+                        TvEvalResult lr = TvEvalLirFn(
+                            fi,
+                            isArm64,
+                            a0,
+                            a1,
+                            fns,
+                            blocks,
+                            insts,
+                            consts,
+                        );
+
+                        TvEvalResult mr = TvEvalResult { Valid = false, Trapped = false, Val = 0 };
+                        if (isArm64) {
+                            mr = TvEvalArm64Fn(code, fOff, fBytes, a0, a1);
+                        } else {
+                            mr = TvEvalX64Fn(code, fOff, fBytes, targetId, a0, a1);
+                        }
+                        if (
+                            !lr.Valid
+                            || !mr.Valid
+                            || lr.Trapped != mr.Trapped
+                            || (!lr.Trapped && lr.Val != mr.Val)
+                        ) {
+                            fnSymOk = false;
+                            vErrs = AddU32(vErrs, 1);
+                            if (firstErr == TvErrOk) {
+                                firstErr = TvErrSymDivergence;
+                                firstFn = fi;
+                            }
+                            break;
+                        }
+                        symVecs = AddU32(symVecs, 1);
+                        vi = AddU32(vi, 1);
+                    }
+                    if (fnSymOk) {
+                        symFns = AddU32(symFns, 1);
+                    }
+                }
+            }
+        }
+        fi = AddU32(fi, 1);
+    }
+    if (isWasm && (code.UsedBytes < 8 || code.ByteAt(0) != 0 || code.ByteAt(1) != 97)) {
+        vErrs = AddU32(vErrs, 1);
+        if (firstErr == TvErrOk) {
+            firstErr = TvErrRelocBounds;
+        }
+    }
+    using var certIn = Arena.Scratch(1.KB);
+    using var codeDig = Arena.Scratch(1.KB);
+    using var certDig = Arena.Scratch(1.KB);
+    DmtaSha256Arena(code, code.UsedBytes, codeDig);
+    TvPutStr(certIn, "dekker:tv:v1:");
+    TvPutU32(certIn, targetId.ProvenTo<u32>());
+    TvPutStr(certIn, ":");
+    TvPutU32(certIn, verifiedFns);
+    TvPutStr(certIn, ":");
+    TvPutU32(certIn, liftedInsns);
+    TvPutStr(certIn, ":");
+    TvPutU32(certIn, symVecs);
+    u32 ci = 0;
+    while (ci < codeDig.UsedBytes) {
+        X64PutU8(certIn, codeDig.ByteAt(ci));
+        ci = AddU32(ci, 1);
+    }
+    DmtaSha256Arena(certIn, certIn.UsedBytes, certDig);
+    DmtaHexDigest(certDig, outCertHex);
+    u8 wasmFlag = 0;
+    if (isWasm) {
+        wasmFlag = 1;
+    }
+    return TvReport {
+        Ok = vErrs == 0,
+        TargetId = targetId,
+        IsWasm = wasmFlag,
+        VerifiedFns = verifiedFns,
+        LirInstsChecked = lirChecked,
+        LiftedMachInsns = liftedInsns,
+        TrapsVerified = trapsVerified,
+        SymFnsVerified = symFns,
+        SymVectorsPassed = symVecs,
+        VerifyErrors = vErrs,
+        FirstErrKind = firstErr,
+        FirstErrFn = firstFn,
+    };
 }
 
 pub bool TvFormatReportJson(TvReport rep, in Arena certHex, Arena dst) {
