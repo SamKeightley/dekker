@@ -1042,7 +1042,11 @@ pub bool TvFormatReportJson(TvReport rep, in Arena certHex, Arena dst) {
     TvPutStr(dst, ",\"first_err_kind\":");
     TvPutU32(dst, rep.FirstErrKind);
     TvPutStr(dst, ",\"cert_sha256\":\"");
-    TvPutStr(dst, certHex.AsStr());
+    u32 hi = 0;
+    while (hi < certHex.UsedBytes) {
+        X64PutU8(dst, certHex.ByteAt(hi));
+        hi = AddU32(hi, 1);
+    }
     TvPutStr(dst, "\"}");
     return dst.UsedBytes < dst.CapacityBytes;
 }
