@@ -4,14 +4,14 @@
 
 **Dekker** is a statically compiled systems language operating between Assembly and C. Named in honor of Dutch mathematician **Theodorus Dekker**—creator of *Dekker's algorithm* (the first provably correct mutual exclusion algorithm) and *Dekker's arithmetic* (exact error-free floating-point splitting)—Dekker stands in the industrial lineage of **Pascal**, **Ada**, and **Haskell**.
 
-Stage 0 (`dekker0`) and Stage 1 (`dekker1`) C23 bootstrap exist, and Tier 1 can compile a small integer demo. **Dekker Core is incomplete:** `dekker0` now type-checks, traps overflow, fails closed in `prove`, and lowers working `T?`. A parallel runtime, a full SMT solver, and `dekker1` `fmt`/`doc`/`DIR`/`T?` parity remain open. M4 stays blocked until those Core gates are real.
+Stage 0 (`dekker0`) is the **frozen reference oracle** (Phases 0–3 complete), and Stage 1 (`dekker1`) has completed Phase 4 full Core/tooling parity (`165/165` conformance PASS, `0` XFAILs) plus Phase `P5.1`–`P5.3` across a **45-module** native `.dk` DAG (`BCAST` RVSDG, SSA `LIR`, LIR optimizer, and linear-scan register allocator + `[RegCall]`). **Tier 2 C23 remains the active backend** for full Core programs; M4 (`v1.0.0` native self-compile) stays blocked on `P5.4`–`P5.8` (zero-C native runtime, full x86-64/ARM64/WASM emitters, and native 3-stage fixpoint).
 
 | Status | Milestone | Highlights |
 |---|---|---|
-| **Partial** | **M1 — Stage 0 Bootstrap (`dekker0`)** | Zero-dependency `#![forbid(unsafe_code)]` Rust C23 bootstrap exists: lexer, parser, type checker, `DIR` effect engine, `fmt` (100-col), `doc` (HTML/MD), Tier 2 C23 + `--emit=c-lib`, overflow traps, a fail-closed prover, and working `T?` (`none`, `??`, `is some`). A full SMT solver and a parallel runtime are incomplete. |
-| **Partial** | **M2 — Self-Hosting (`dekker1`)** | Stage 1 C23 bootstrap exists: native `.dk` modules (zero `malloc`) and a bit-exact 3-stage C fixpoint (`sha256(dekker2.c) == sha256(dekker3.c)`). `dekker1` `fmt`/`doc`/`DIR` parity with `dekker0`, working `T?`, overflow traps, and fail-closed prove are incomplete. |
-| **Partial** | **M3 — Tier 1 Direct x86-64 (`v0.4.x`)** | `dekker1/src/x64.dk` emits standalone Windows PE32+ (`build-pe`) and Linux ELF64 (`build-elf`) for a small integer subset (`native_x64.dk`). C23 remains the real backend for the rest of the language. |
-| **Blocked** | **M4 — `v1.0.0` Native Tooling** | Archive `dekker0` and Tier 1 self-compile `dekker1` only after remaining Core gates are real: a full SMT solver, a parallel runtime, and `dekker1` `fmt`/`doc`/`DIR`/`T?` parity. |
+| **Frozen Reference Oracle** | **M1 — Stage 0 Bootstrap (`dekker0`)** | Phases 0–3 complete: zero-dependency `#![forbid(unsafe_code)]` Rust reference oracle with dual `.dk`/`.bck` frontends, `DIR` (`M1`–`M24` memory/effect engine), builtin CDCL(T) `QF_BV`/`QF_LIA` prover, `fmt`/`view`/`doc`, Tier 2 C23 + `--emit=c-lib`, and static work-stealing runtime. |
+| **Phase 4 Complete** | **M2 — Self-Hosting (`dekker1`)** | `165/165` Stage 1 conformance PASS (`0` XFAILs): 45 native `.dk` modules (zero `malloc`), dual `.dk`/`.bck` + `Dyn` frontends, native CDCL(T) prover, AST `fmt`/`view`, DIR-backed `doc`, and bit-exact 3-stage C23 fixpoint (`sha256(dekker2.c) == sha256(dekker3.c)`). |
+| **Partial (`P5.1`–`P5.3` live)** | **M3 — Tier 1 Direct x86-64 (`v0.4.x`)** | `BCAST` RVSDG (`bcast*.dk`), flat SoA SSA `LIR` (`lir*.dk`), LIR optimizer (`opt*.dk`), and deterministic linear-scan register allocator + `[RegCall]` (`regalloc*.dk`) are live; `x64.dk` emits PE32+/ELF64 for the scalar integer subset while Tier 2 C23 remains the active backend. |
+| **Blocked (`P5.4`–`P5.8`)** | **M4 — `v1.0.0` Native Tooling** | Archive `dekker0` and Tier 1 self-compile `dekker1` once zero-C native runtime (`P5.4`), full x86-64/ARM64/WASM emitters (`P5.5`–`P5.6`), self-verification/budgets (`P5.7`), and native 3-stage fixpoint (`P5.8`) land. |
 
 ---
 
@@ -67,10 +67,16 @@ C23 (`dekker0 run` / `dekker1 build`) is the backend for Core language programs.
 
 | Path | Description |
 |---|---|
-| [`compiler/`](compiler/) | Stage 0 Rust bootstrap workspace (`dekker-front`, `dekker-dir`, `dekker-smt`, `dekker-c23`, `dekker-cli`) + runnable examples |
-| [`dekker1/`](dekker1/) | Stage 1 self-hosting compiler written 100% in native `.dk` (SoA modules, zero `malloc`, Tier 1 x86-64 integer subset + Tier 2 C23) |
-| [`poc/`](poc/) | Guard-paged SoA Region & `[Tmr]` C23 runtime header (`dekker_region.h`) and AoS vs. SoA benchmark |
-| [`docs/`](docs/) | Guide, Language Reference, Toolchain Manual, Diagnostic Index, Rationale, and Roadmap |
+| [`compiler/`](compiler/) | Stage 0 Rust frozen reference oracle workspace (`dekker-front`, `dekker-dir`, `dekker-smt`, `dekker-c23`, `dekker-cli`) + runnable examples |
+| [`dekker1/`](dekker1/) | Stage 1 self-hosting compiler written 100% in native `.dk` (45 SoA modules, zero `malloc`, `BCAST`/`LIR`/`opt`/`regalloc` + Tier 2 C23 + Tier 1 x86-64 subset) |
+| [`poc/`](poc/) | Guard-paged SoA Region & `[Tmr]` C23 runtime (`dekker_region.h`), 10 companion headers, 11 `test_*.c` harnesses, and AoS vs. SoA benchmark |
+| [`std/`](std/) | Pure native Dekker standard library modules (`core`, `formats`, `math`, etc.) |
+| [`showcase/`](showcase/) | End-to-end native `.dk` reference applications (`multicore_ecs`, `zero_cve_parser`, etc.) |
+| [`tests/`](tests/) | Declarative differential conformance suite (`tests/conformance/`, `365/365` PASS, `0` Stage 1 XFAILs) and Binchkn `.bck` corpus |
+| [`tools/`](tools/) | Zero-dependency Python tooling (`test_runner/dekker_test.py`, `packet/`, etc.) |
+| [`ulsc/`](ulsc/README.md) | Universal Language Syntax Corpus (`ulsc/`) and comparative grammar benchmarks |
+| [`library/`](library/README.md) | Deep-dive comparative programming-language research volumes (`00`–`06`) |
+| [`docs/`](docs/) | Guide, Language Reference, Toolchain Manual, Diagnostic Index, Rationale, Assurance Ledger, and Roadmap |
 | [`backend/`](backend/README.md) | Standalone `#![forbid(unsafe_code)]` Rust primary-backend prototype (`primary-ir`, Stage-A `primary-c11`, Stage-B 16-byte `primary-bcast` RVSDG, `tri-bridge`) incubating planned Phases `U1`–`U6` |
 | [`trials/`](trials/README.md) | Isolated clean-slate language design trials (`binchkn/` v3.0 `Freeze 0.1`/`0.2` and `verid/` zero-C-bias `LL(1)`) informing planned unification |
 | [`docs/research/`](docs/research/README.md) | Empirical 66-language study (`1,980`-cell syntax dataset), Binchkn & Verid reference baselines, and tri-unification blueprints |

@@ -12,4 +12,3 @@
 
 | Date | Ruled-Out Design / Optimization | Context / Constraint | Observed Failure Evidence | Revisit Only If |
 | :--- | :--- | :--- | :--- | :--- |
-| _YYYY-MM-DD_ | _Example: Custom lock-free ring buffer_ | _Multi-producer log batcher_ | _Benchmarked 14% slower than bounded channel under contention; failed concurrency stress test_ | _Producer count exceeds 64 threads and channel shows >10% CPU in profile_ |

@@ -1,6 +1,6 @@
 # Dekker Documentation
 
-Welcome to the official **Dekker** documentation (Edition `2027`, Compiler `v0.4.1`). Stage 0/1 C23 bootstrap and a Tier 1 integer demo exist. `dekker0` now type-checks, traps overflow, fails closed in `prove`, and lowers working `T?`. Dekker Core remains incomplete: a full SMT solver, a parallel runtime, and `dekker1` `fmt`/`doc`/`DIR`/`T?` parity are still open. The documentation is organized into five distinct tracks following the structure of the Rust and C++ reference ecosystems:
+Welcome to the official **Dekker** documentation (Edition `2027`, Compiler `v0.4.1`). Stage 0 (`dekker0`) is the **frozen reference oracle** (M1, Phases 0–3 complete), and Stage 1 (`dekker1`, 45 native `.dk` modules) has completed Phase 4 Core/tooling parity (M2: `165/165` Stage 1 conformance PASS, `0` XFAILs, native CDCL(T) SMT prover, `fmt`/`view`/`doc`) plus Phase `P5.1`–`P5.3` (`BCAST` RVSDG, SSA `LIR`, LIR optimizer, linear-scan register allocator + `[RegCall]`). Tier 2 C23 remains the active backend; M4 (`v1.0.0` native self-compile) is blocked on `P5.4`–`P5.8`. The documentation is organized into five distinct tracks following the structure of the Rust and C++ reference ecosystems:
 
 ## 1. The Dekker Guide (Tutorials)
 Progressive, example-driven chapters for learning Dekker from first principles:
@@ -26,7 +26,7 @@ Command-line reference, package manifests, compiler guides, and code generation 
 - [Stage 1 Native Compiler (`dekker1`)](../dekker1/README.md) · [Stage 0 Bootstrap Compiler (`dekker0`)](../compiler/README.md) · [Guard-Paged Region Runtime PoC](../poc/README.md)
 
 ## 4. Architecture, Rationale & Roadmap
-- [Implementation Roadmap](ROADMAP.md) — Core vs. Profiles; M1–M3 partial, M4 blocked on finishing Core, M5 planned
+- [Implementation Roadmap](ROADMAP.md) — Core vs. Profiles; M1 Frozen Reference Oracle, M2 Phase 4 Complete (`165/165` PASS), M3 `P5.1`–`P5.3` live, M4 blocked on `P5.4`–`P5.8`, M5 planned
 - [Language Specification](dekker-v0.1-spec.md) — Normative Core grammar and semantics; Domain Extension Profiles remain architectural sketches
 - [Architecture Rationale Essays](rationale/README.md) — Deep dives into SoA memory, safety without GC/borrow-checking, and systems language design lessons
 - [Agent Bootstrap Primer (`AGENTS.dekker.md`)](../AGENTS.dekker.md) — Compact (`< 2,500` tokens) operational cheat sheet for AI coding agents

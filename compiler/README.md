@@ -4,7 +4,7 @@
 
 This directory contains **`dekker0`**, the Stage 0 bootstrap seed compiler for the **Dekker** programming language (Edition `2027`).
 
-> **Note on Bootstrap Layout:** `dekker0` is structured as a Rust Cargo workspace (`crates/`) solely to bootstrap Stage 1 (`dekker1`). Dekker itself uses plain standard terminology (**Module**, **Namespace**, **Library**, **Application**, **Package**, **Workspace**, **Plugin**, and **`Std`**) and static **`interface`** / **`implement`** declarations. With `dekker1` (`v0.4.0`) now achieving a 9-module self-hosting fixpoint, `dekker0` serves as the reproducible Stage 0 seed until `v1.0.0` archives it.
+> **Note on Bootstrap Layout:** `dekker0` is structured as a Rust Cargo workspace (`crates/`) solely to bootstrap Stage 1 (`dekker1`). Dekker itself uses plain standard terminology (**Module**, **Namespace**, **Library**, **Application**, **Package**, **Workspace**, **Plugin**, and **`Std`**) and static **`interface`** / **`implement`** declarations. With `dekker1` (`v0.4.0`) at full Phase 4 parity (`165/165` conformance PASS, `0` XFAILs) and a 45-module Stage 1 self-hosting fixpoint (Phase `P5.1`–`P5.3` live), `dekker0` serves as the **frozen Stage 0 reference oracle** until `v1.0.0` (M4) archives it.
 
 ## Architectural Principles
 

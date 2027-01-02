@@ -206,10 +206,10 @@ Phase 1 (Core Types, G4/G5 Generics+Closures+Interpolation, E1–E5 Ergonomics, 
 
 - [x] **P0.1 (`R059`) — Eliminate duplicate nested trees:** Remove stale `compiler/compiler/`, `compiler/dekker1/`, and `compiler/poc/` directories; verify relative path lookups in `compiler/crates/dekker-cli/src/main.rs` and `.github/workflows/ci.yml`.
 - [x] **P0.2 (`R099`) — Resolve Git SHA-256 ecosystem compatibility:** Migrated `SamKeightley/dekker` to standard Git SHA-1 with a clean layered foundation history (archiving the pre-standards SHA-256 history privately in `SamKeightley/dekker-archive-sha256`; see `docs/decisions/0001-sha1-history-rebuild-and-interlinked-baseline.md`).
-- [ ] **P0.3 (`R065`, `P01`) — Differential conformance suite (`tests/conformance/`, `scripts/conformance`):** Build a declarative runner executing positive, compile-fail (asserting exact `DK-E*` codes), prove-pass, prove-fail, and run-output tests across `dekker0`, `dekker1` (C23), and `dekker1` (Tier-1 native).
-- [ ] **P0.4 (`R098`, `R068`, `E8`, `B8`) — Cross-platform, sanitizer, instruction-budget & binary-size CI matrix:** Expand `.github/workflows/ci.yml` to Linux (x86-64 + ARM64), Windows (Clang + MSVC), and macOS (ARM64) with ASan/UBSan/TSan, 3-stage `dekker2.c == dekker3.c` fixpoint gating, `LOC/sec` compile-speed tracking, `E8` assembly instruction-count tests, and `B8` binary-size budget tracking.
-- [ ] **P0.5 (`R066`) — Fuzzing harnesses (`compiler/fuzz/`):** Add `cargo-fuzz` targets for lexer, parser, `fmt` idempotency (`fmt(fmt(s)) == fmt(s)`), and `check` crash/termination freedom.
-- [ ] **P0.6 (`R083`) — Auto-generated `AGENTS.dekker.md` CI gate:** Add `dekker0 spec --agent --write` generating `AGENTS.dekker.md` from live grammar/diagnostic tables; fail CI on drift or $> 2{,}500$ tokens.
+- [x] **P0.3 (`R065`, `P01`) — Differential conformance suite (`tests/conformance/`, `scripts/conformance`):** Build a declarative runner executing positive, compile-fail (asserting exact `DK-E*` codes), prove-pass, prove-fail, and run-output tests across `dekker0`, `dekker1` (C23), and `dekker1` (Tier-1 native).
+- [x] **P0.4 (`R098`, `R068`, `E8`, `B8`) — Cross-platform, sanitizer, instruction-budget & binary-size CI matrix:** Expand `.github/workflows/ci.yml` to Linux (x86-64 + ARM64), Windows (Clang + MSVC), and macOS (ARM64) with ASan/UBSan/TSan, 3-stage `dekker2.c == dekker3.c` fixpoint gating, `LOC/sec` compile-speed tracking, `E8` assembly instruction-count tests, and `B8` binary-size budget tracking.
+- [x] **P0.5 (`R066`) — Fuzzing harnesses (`compiler/fuzz/`):** Add `cargo-fuzz` targets for lexer, parser, `fmt` idempotency (`fmt(fmt(s)) == fmt(s)`), and `check` crash/termination freedom.
+- [x] **P0.6 (`R083`) — Auto-generated `AGENTS.dekker.md` CI gate:** Add `dekker0 spec --agent --write` generating `AGENTS.dekker.md` from live grammar/diagnostic tables; fail CI on drift or $> 2{,}500$ tokens.
 
 **Exit Gate:** Clean single-tree repo, green Linux/Windows/macOS sanitizer CI, baseline conformance + instruction/size budget suite passing, and 100% synced `AGENTS.dekker.md`.
 
@@ -218,9 +218,9 @@ Phase 1 (Core Types, G4/G5 Generics+Closures+Interpolation, E1–E5 Ergonomics, 
 ### Phase 1: Core Type System, Minimum-Step Ergonomics (`E1`–`E5`, `G4`–`G5`) & Spec Closure (`dekker0`)
 **Goal:** Close every open Core item in `docs/dekker-v0.1-spec.md` Appendix D and make Dekker genuinely effortless and joyful to write on Day 1.
 
-- [ ] **P1.1 (`R013`, `P08`) — Strict integer width & signedness checking:** Remove `(Ty::Int { .. }, Ty::Int { .. }) => true` in `compiler/crates/dekker-dir/src/check.rs`; enforce exact width and signedness matching with range-checked context-polymorphic integer literals; update all examples and `dekker1`.
-- [ ] **P1.2 (`R014`) — Explicit conversions:** Implement `.ClampTo<T>()`, `.TryTo<T>()`, and `.ProvenTo<T>()` across lexer/parser, `check.rs`, `dekker-c23`, and `dekker-smt`.
-- [ ] **P1.3 (`R015`, `R016`, `F18`) — Character literals, `const` & Multi-Stage `comptime` Specialization:** Add byte/char literals (`'a'`, `'\n'`, `'\\'`), typed `const` declarations, and deterministic, pure, step-bounded `comptime` partial evaluation (`F18`).
+- [x] **P1.1 (`R013`, `P08`) — Strict integer width & signedness checking:** Remove `(Ty::Int { .. }, Ty::Int { .. }) => true` in `compiler/crates/dekker-dir/src/check.rs`; enforce exact width and signedness matching with range-checked context-polymorphic integer literals; update all examples and `dekker1`.
+- [x] **P1.2 (`R014`) — Explicit conversions:** Implement `.ClampTo<T>()`, `.TryTo<T>()`, and `.ProvenTo<T>()` across lexer/parser, `check.rs`, `dekker-c23`, and `dekker-smt`.
+- [x] **P1.3 (`R015`, `R016`, `F18`) — Character literals, `const` & Multi-Stage `comptime` Specialization:** Add byte/char literals (`'a'`, `'\n'`, `'\\'`), typed `const` declarations, and deterministic, pure, step-bounded `comptime` partial evaluation (`F18`).
 - [x] **P1.4 (`R017`, `R019`, `R020`, `R021`, `R024`, `E1`, `E4`, `E5`) — Zero-Ceremony Minimum-Step Ergonomics:**
   - `E1`: Zero-boilerplate script/app entry (`void Main()` + optional `namespace` in `Std.Env.App`).
   - `E4`: Unified compile-time-dispatched `Print(...)` replacing `PrintStr`/`PrintU64`/`PrintI64`/`PrintF32`.
