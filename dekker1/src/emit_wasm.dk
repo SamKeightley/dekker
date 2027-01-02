@@ -879,7 +879,7 @@ pub WasmReport WasmEmitModule(
     bool g = X64PutU8(outBin, 0) && X64PutU8(outBin, 97) && X64PutU8(outBin, 115) && X64PutU8(outBin, 109);
     g = g && X64PutU8(outBin, 1) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0) && X64PutU8(outBin, 0);
 
-    using var secBuf = Arena.Scratch(256.KB);
+    using var secBuf = Arena.Scratch(2.MB);
 
     // Section 1 (Type): types 0..8 = (i64 x k) -> i64; optional type 9 = (i32 x 4) -> i32
     secBuf.Reset();
@@ -952,7 +952,7 @@ pub WasmReport WasmEmitModule(
     g = g && WasmPutSection(outBin, 7, secBuf);
 
     // Section 10 (Code)
-    using var codeSec = Arena.Scratch(12.MB);
+    using var codeSec = Arena.Scratch(20.MB);
     using var fnBody = Arena.Scratch(1.MB);
     g = g && WasmPutUleb32(codeSec, codeFnCount);
     if (hasPrint) {
