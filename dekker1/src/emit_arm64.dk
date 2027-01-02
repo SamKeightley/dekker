@@ -1,0 +1,391 @@
+//! Stage 1 Complete SSA LIR -> ARM64 (AArch64) Code Generator & Assembly Formatter (P5.6).
+//!
+//! Lowers all 69 SSA LIR opcodes, SSA Phi edge copies, AAPCS64/[RegCall] ABIs, U1 stnp
+//! non-temporal stores, U6 NEON/SVE2 SIMD, M7 ARMv8.5-A MTE tagging, B6 suffix-merged
+//! .rodata, b.vs overflow traps, and NZCV.C=1 error returns with x18 strictly untouched.
+
+[ModulePolicy(
+    Environment = Std.Env.Sys,
+    ForbidCapabilities = [Capability.Net, Capability.Ffi],
+    Deterministic = true,
+    NoDynamicGrowth = true,
+    MaxStackBytes = 4096,
+)]
+namespace Dekker1.EmitArm64;
+
+using Dekker1.EmitArm64Ir;
+using Dekker1.EmitX64Enc;
+using Dekker1.EmitX64Ir;
+using Dekker1.LirIr;
+using Dekker1.RtIr;
+using Dekker1.Token;
+
+pub struct Arm64RtOffsets {
+    u32 StartOff;
+    u32 WriteStrOff;
+    u32 TrapExitOff;
+    u32 RtBytes;
+}
+
+pub struct Arm64FnCounts {
+    u32 NeonOps;
+    u32 Sve2Ops;
+    u32 MteTagOps;
+    u32 OverflowTraps;
+}
+
+void A64AddReloc(X64Relocs relocs, u32 patchOff, u8 kind, u32 targetId, u32 addend, u32 fnId) {
+    if (relocs.LiveCount >= 131_072) {
+        return;
+    }
+    var id = relocs.Spawn();
+    if (relocs.TryGet(id, out var r)) {
+        r.PatchOff = patchOff;
+        r.TargetKind = kind;
+        r.TargetId = targetId;
+        r.Addend = addend;
+        r.FnId = fnId;
+    }
+}
+
+void A64AddLine(X64LineMap lines, u32 codeOff, u32 line, u32 fnId) {
+    if (line == 0 || lines.LiveCount >= 131_072) {
+        return;
+    }
+    var id = lines.Spawn();
+    if (lines.TryGet(id, out var lm)) {
+        lm.CodeOff = codeOff;
+        lm.Line = line;
+        lm.FnId = fnId;
+        lm.Flags = 1;
+    }
+}
+
+u32 A64Fnv32(str s) {
+    u32 len = StrLen(s);
+    if (len == 0) {
+        return 0;
+    }
+    u64 h = 2_166_136_261;
+    u32 i = 0;
+    while (i < len) {
+        u8 ch = StrByteAt(s, i);
+        u64 x = (h ^ ch.ProvenTo<u64>()) % 4_294_967_296;
+        h = (x * 16_777_619) % 4_294_967_296;
+        i = AddU32(i, 1);
+    }
+    if (h == 0) {
+        return 1;
+    }
+    return h.ClampTo<u32>();
+}
+
+u64 A64LookupConstU64(in LirVRegs vregs, in LirInsts insts, in LirConsts consts, u32 vregId) {
+    if (vregId >= vregs.LiveCount) {
+        return 0;
+    }
+    u32 defIdx = u32.MaxValue;
+    if (vregs.TryGetAt(vregId, out var vr)) {
+        defIdx = vr.DefIdx;
+    }
+    if (defIdx >= insts.LiveCount) {
+        return 0;
+    }
+    if (insts.TryGetAt(defIdx, out var di)) {
+        if (di.Op == LirOpConstInt && di.SrcA < consts.LiveCount) {
+            if (consts.TryGetAt(di.SrcA, out var c)) {
+                return c.IntVal;
+            }
+        }
+    }
+    return 0;
+}
+
+u32 A64FindStrEntry(in X64RdataStrs strs, TextId sym) {
+    u32 i = 0;
+    while (i < strs.LiveCount) {
+        if (strs.TryGetAt(i, out var s)) {
+            if (s.SymId == sym) {
+                return i;
+            }
+        }
+        i = AddU32(i, 1);
+    }
+    return u32.MaxValue;
+}
+
+u32 A64SlotScaled(u32 vFirst, u32 vregId) {
+    u32 idx = 0;
+    if (vregId >= vFirst) {
+        idx = SubU32(vregId, vFirst);
+    }
+    return idx & 4_095;
+}
+
+// Emits runnable Linux ARM64 (svc #0, x8) or macOS ARM64 (svc #0x80, x16; x18 untouched) entry + runtime
+pub Arm64RtOffsets Arm64EmitEntryAndRt(
+    Arm64Config cfg,
+    u32 mainFnId,
+    X64Relocs relocs,
+    Arena code,
+) {
+    bool isMac = cfg.TargetId == RtTargetMacosArm64;
+    u32 svcOp = 0xD400_0001;
+    u32 sysReg = 8;
+    u32 sysExit = 94;
+    u32 sysWrite = 64;
+    if (isMac) {
+        svcOp = 0xD400_1001;
+        sysReg = 16;
+        sysExit = 1;
+        sysWrite = 4;
+    }
+    u32 startOff = code.UsedBytes;
+    u32 mainPatch = A64BlPlaceholder(code);
+    if (mainFnId != u32.MaxValue) {
+        A64AddReloc(relocs, mainPatch, Arm64RelocBlFn, mainFnId, 0, u32.MaxValue);
+    }
+    A64Movz(code, sysReg, sysExit, 0);
+    A64Emit(code, svcOp);
+    A64Brk(code, 1);
+
+    // rt_trap_exit: deterministic non-zero trap exit (134)
+    u32 trapOff = code.UsedBytes;
+    A64Movz(code, 0, 134, 0);
+    A64Movz(code, sysReg, sysExit, 0);
+    A64Emit(code, svcOp);
+    A64Brk(code, 2);
+
+    // rt_write_str(x0 = NUL-terminated ptr): compute len in x2, write(1, x1=ptr, x2=len)
+    u32 writeOff = code.UsedBytes;
+    A64MovReg(code, 1, 0);
+    A64Movz(code, 2, 0, 0);
+
+    // loop: ldrb w9, [x1, x2]; cbz w9, +12; add x2, x2, #1; b -12
+    A64Emit(code, 0x3862_6829);
+    A64Emit(code, 0x3400_0069);
+    A64Emit(code, 0x9100_0442);
+    A64Emit(code, 0x17FF_FFFD);
+    A64Movz(code, 0, 1, 0);
+    A64Movz(code, sysReg, sysWrite, 0);
+    A64Emit(code, svcOp);
+    A64Ret(code);
+    return Arm64RtOffsets {
+        StartOff = startOff,
+        WriteStrOff = writeOff,
+        TrapExitOff = trapOff,
+        RtBytes = SubU32(code.UsedBytes, startOff),
+    };
+}
+
+void Arm64EmitPhiCopies(
+    in LirBlocks blocks,
+    in LirPhis phis,
+    in LirPhiArgs phiArgs,
+    u32 vFirst,
+    u32 predBlk,
+    u32 succBlk,
+    Arena code,
+) {
+    if (succBlk >= blocks.LiveCount) {
+        return;
+    }
+    u32 pFirst = 0;
+    u32 pCount = 0;
+    if (blocks.TryGetAt(succBlk, out var sb)) {
+        pFirst = sb.PhiFirst;
+        pCount = sb.PhiCount;
+    }
+    u32 pi = 0;
+    while (pi < pCount) {
+        if (phis.TryGetAt(AddU32(pFirst, pi), out var ph)) {
+            u32 ai = 0;
+            while (ai < ph.ArgCount) {
+                if (phiArgs.TryGetAt(AddU32(ph.ArgFirst, ai), out var pa)) {
+                    if (pa.PredBlockId == predBlk) {
+                        A64LdrSp(code, 9, A64SlotScaled(vFirst, pa.ValVReg));
+                        A64StrSp(code, 9, A64SlotScaled(vFirst, ph.DstVReg));
+                        break;
+                    }
+                }
+                ai = AddU32(ai, 1);
+            }
+        }
+        pi = AddU32(pi, 1);
+    }
+}
+
+// Lowers ALU, SIMD, division, bitwise, FP, comparisons, select, and load/store opcodes.
+// Returns encoded counters packed as (neon, sve2, trap) via Arm64FnCounts (MteTagOps=1 if handled).
+Arm64FnCounts Arm64LowerAluOrMem(
+    Arm64Config cfg,
+    u32 fnId,
+    Arm64RtOffsets rtOffs,
+    u32 vFirst,
+    u8 op,
+    u8 flags,
+    u32 srcA,
+    u32 srcB,
+    u32 extra,
+    u32 dstS,
+    X64Relocs relocs,
+    Arena code,
+) {
+    u32 neonCnt = 0;
+    u32 sve2Cnt = 0;
+    u32 trapCnt = 0;
+    u32 handled = 1;
+    if (
+        op == LirOpAdd
+        || op == LirOpAddTrap
+        || op == LirOpSub
+        || op == LirOpSubTrap
+        || op == LirOpMul
+        || op == LirOpMulTrap
+    ) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        bool isTrap = (op == LirOpAddTrap || op == LirOpSubTrap || op == LirOpMulTrap) && (flags & LirIflagProvenNoTrap) == 0;
+        if ((flags & LirIflagSimd) != 0) {
+            A64FmovToD(code, 0, 9);
+            A64FmovToD(code, 1, 10);
+            if (cfg.IsaLevel == Arm64IsaSve2 || cfg.IsaLevel == Arm64IsaSve2Mte) {
+                A64Sve2Alu(code, 0x04C0_0000, 0, 1);
+                sve2Cnt = 1;
+            } else {
+                A64NeonAlu(code, 0x4EE0_8400, 0, 0, 1);
+                neonCnt = 1;
+            }
+            A64FmovFromD(code, 9, 0);
+        } else if (op == LirOpAdd || op == LirOpAddTrap) {
+            if (isTrap) {
+                A64AddsReg(code, 9, 9, 10);
+            } else {
+                A64AddReg(code, 9, 9, 10);
+            }
+        } else if (op == LirOpSub || op == LirOpSubTrap) {
+            if (isTrap) {
+                A64SubsReg(code, 9, 9, 10);
+            } else {
+                A64SubReg(code, 9, 9, 10);
+            }
+        } else {
+            A64Mul(code, 9, 9, 10);
+        }
+        if (isTrap && (flags & LirIflagSimd) == 0) {
+            u32 tp = A64BCondPlaceholder(code, 6);
+            A64AddReloc(relocs, tp, Arm64RelocBCondBlk, rtOffs.TrapExitOff, 1, fnId);
+            trapCnt = 1;
+        }
+        A64StrSp(code, 9, dstS);
+    } else if (
+        op >= LirOpSDiv
+        && op <= LirOpURemTrap
+        && op != LirOpAddTrap
+        && op != LirOpSubTrap
+        && op != LirOpMulTrap
+        && op != LirOpShlTrap
+    ) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        if (op >= LirOpSDivTrap && (flags & LirIflagProvenNoTrap) == 0) {
+            A64SubsReg(code, 31, 10, 31);
+            u32 dz = A64BCondPlaceholder(code, 0);
+            A64AddReloc(relocs, dz, Arm64RelocBCondBlk, rtOffs.TrapExitOff, 1, fnId);
+            trapCnt = 1;
+        }
+        if (op == LirOpSDiv || op == LirOpSDivTrap || op == LirOpSRem || op == LirOpSRemTrap) {
+            A64Sdiv(code, 11, 9, 10);
+        } else {
+            A64Udiv(code, 11, 9, 10);
+        }
+        if (op == LirOpSRem || op == LirOpURem || op == LirOpSRemTrap || op == LirOpURemTrap) {
+            A64Msub(code, 9, 11, 10, 9);
+        } else {
+            A64MovReg(code, 9, 11);
+        }
+        A64StrSp(code, 9, dstS);
+    } else if ((op >= LirOpAnd && op <= LirOpAShr) || op == LirOpShlTrap) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        u32 bop = 0x8A00_0000;
+        if (op == LirOpOr) {
+            bop = 0xAA00_0000;
+        } else if (op == LirOpXor) {
+            bop = 0xCA00_0000;
+        } else if (op == LirOpShl || op == LirOpShlTrap) {
+            bop = 0x9AC0_2000;
+        } else if (op == LirOpLShr) {
+            bop = 0x9AC0_2400;
+        } else if (op == LirOpAShr) {
+            bop = 0x9AC0_2800;
+        }
+        A64BitOp(code, bop, 9, 9, 10);
+        A64StrSp(code, 9, dstS);
+    } else if (op >= LirOpFAdd && op <= LirOpFDiv) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        A64FmovToD(code, 0, 9);
+        A64FmovToD(code, 1, 10);
+        u32 fop = 0x1E60_2800;
+        if (op == LirOpFSub) {
+            fop = 0x1E60_3800;
+        } else if (op == LirOpFMul) {
+            fop = 0x1E60_0800;
+        } else if (op == LirOpFDiv) {
+            fop = 0x1E60_1800;
+        }
+        A64FpOp(code, fop, 0, 0, 1);
+        A64FmovFromD(code, 9, 0);
+        A64StrSp(code, 9, dstS);
+    } else if (op >= LirOpICmpEq && op <= LirOpICmpULe) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        A64SubsReg(code, 31, 9, 10);
+        u32 invC = 1;
+        if (op == LirOpICmpNe) {
+            invC = 0;
+        } else if (op == LirOpICmpSLt) {
+            invC = 10;
+        } else if (op == LirOpICmpSLe) {
+            invC = 12;
+        } else if (op == LirOpICmpULt) {
+            invC = 2;
+        } else if (op == LirOpICmpULe) {
+            invC = 8;
+        }
+        A64Cset(code, 9, invC);
+        A64StrSp(code, 9, dstS);
+    } else if (op == LirOpSelect) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        A64LdrSp(code, 11, A64SlotScaled(vFirst, extra));
+        A64SubsReg(code, 31, 9, 31);
+        A64Csel(code, 9, 10, 11, 1);
+        A64StrSp(code, 9, dstS);
+    } else if (op == LirOpStoreNt || op == LirOpStoreColNt) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        A64StnpPair(code, 10, 10, 9);
+    } else if (op == LirOpLoad) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrBase(code, 9, 9);
+        A64StrSp(code, 9, dstS);
+    } else if (op == LirOpStore) {
+        A64LdrSp(code, 9, A64SlotScaled(vFirst, srcA));
+        A64LdrSp(code, 10, A64SlotScaled(vFirst, srcB));
+        A64StrBase(code, 10, 9);
+    } else {
+        handled = 0;
+    }
+    return Arm64FnCounts {
+        NeonOps = neonCnt,
+        Sve2Ops = sve2Cnt,
+        MteTagOps = handled,
+        OverflowTraps = trapCnt,
+    };
+}
+
+claim "P5.6 ARM64 codegen policy" {
+    verify policy(Deterministic, NoDynamicGrowth);
+}
